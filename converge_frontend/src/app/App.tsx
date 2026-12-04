@@ -90,7 +90,7 @@ export default function App() {
           path="/admin/tech-operations"
           element={
             <RequireRole role="admin">
-              <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+              <div className="mx-auto flex w-full max-w-[1720px] flex-col gap-4 px-4 py-6 sm:px-6 lg:px-10">
                 <Link to="/admin" className="w-fit text-sm text-zinc-400 transition-colors hover:text-zinc-50">
                   ← Back to admin
                 </Link>
