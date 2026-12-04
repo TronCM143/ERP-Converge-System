@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import ERPLayout from '../layouts/ERPLayout';
 import LoginPage from '../auth/LoginPage';
 import RequireRole from './RequireRole';
@@ -25,6 +25,7 @@ const CrmDashboardPage = lazy(() => import('../sales/crm/CrmDashboardPage'));
 const ClientProfilePage = lazy(() => import('../sales/crm/ClientProfilePage'));
 const SalesHistoryPage = lazy(() => import('../sales/SalesHistoryPage'));
 const AdminHomePage = lazy(() => import('../admin/AdminHomePage'));
+const TechOperationsPanel = lazy(() => import('../admin/TechOperationsPanel'));
 const QuotationsListPage = lazy(() => import('../sales/quotation/QuotationsListPage'));
 const SalesOrdersPage = lazy(() => import('../purchasing/SalesOrdersPage'));
 const SolarCalculatorPage = lazy(() => import('../sales/solar/SolarCalculatorPage'));
@@ -80,6 +81,21 @@ export default function App() {
           element={
             <RequireRole role="admin">
               <AdminHomePage />
+            </RequireRole>
+          }
+        />
+
+        {/* Tech Operations shares the ERP shell, admin session and live notification hub. */}
+        <Route
+          path="/admin/tech-operations"
+          element={
+            <RequireRole role="admin">
+              <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-8 sm:px-6">
+                <Link to="/admin" className="w-fit text-sm text-zinc-400 transition-colors hover:text-zinc-50">
+                  ← Back to admin
+                </Link>
+                <TechOperationsPanel />
+              </div>
             </RequireRole>
           }
         />
