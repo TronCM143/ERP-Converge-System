@@ -115,9 +115,11 @@ public sealed class TechOperationsController(AppDbContext db, IHubContext<Notifi
         var details = JsonSerializer.Serialize(d, JsonOptions);
         if (details.Length > 32000) return BadRequest(new { error = "Details exceed the allowed size." });
         var title = edit.Title.Trim();
-        FormattableString sql = kind == "projects"
-            ? $"UPDATE techops_projects SET title={title}, status={edit.Status}, details={details}, version=version+1 WHERE id={id} AND version={edit.Version}"
-            : $"UPDATE techops_work_orders SET title={title}, status={edit.Status}, details={details}, version=version+1 WHERE id={id} AND version={edit.Version}";
+        FormattableString sql;
+        if (kind == "projects")
+            sql = $"UPDATE techops_projects SET title={title}, status={edit.Status}, details={details}, version=version+1 WHERE id={id} AND version={edit.Version}";
+        else
+            sql = $"UPDATE techops_work_orders SET title={title}, status={edit.Status}, details={details}, version=version+1 WHERE id={id} AND version={edit.Version}";
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (await db.Database.ExecuteSqlInterpolatedAsync(sql, ct) == 0)
             return Conflict(new { error = "This record changed. Reopen it before saving again." });
