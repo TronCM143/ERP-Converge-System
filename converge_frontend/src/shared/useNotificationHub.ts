@@ -31,10 +31,13 @@ export interface UserNotificationItem {
 export function useNotificationHub(enabled: boolean) {
   const [notification, setNotification] = useState<NewPurchaseRequestNotification | null>(null);
   const [userNotifications, setUserNotifications] = useState<UserNotificationItem[]>([]);
+  const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected'>('disconnected');
   const connectionRef = useRef<signalR.HubConnection | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) { setConnectionState('disconnected'); return; }
+    let disposed = false;
+    setConnectionState('connecting');
 
     // Load what's already stored (missed-while-offline notifications included).
     (async () => {
@@ -58,7 +61,9 @@ export function useNotificationHub(enabled: boolean) {
 
     const refreshOperations = () => window.dispatchEvent(new Event('converge:tech-operations'));
     connection.on('TechOperationsChanged', refreshOperations);
-    connection.onreconnected(refreshOperations);
+    connection.onreconnecting(() => { if (!disposed) setConnectionState('reconnecting'); });
+    connection.onreconnected(() => { if (!disposed) { setConnectionState('connected'); refreshOperations(); } });
+    connection.onclose(() => { if (!disposed) setConnectionState('disconnected'); });
 
     connection.on('NewPurchaseRequest', (payload: NewPurchaseRequestNotification) => {
       setNotification(payload);
@@ -75,7 +80,8 @@ export function useNotificationHub(enabled: boolean) {
     // here instead of being aborted mid-negotiation (which SignalR's own logger
     // reports as a console error on every page load).
     const startTimer = window.setTimeout(() => {
-      connection.start().then(refreshOperations).catch((err) => {
+      connection.start().then(() => { if (!disposed) { setConnectionState('connected'); refreshOperations(); } }).catch((err) => {
+        if (!disposed) setConnectionState('disconnected');
         // Leaving the page (or logging out) mid-negotiation aborts the start;
         // that isn't a real failure, so don't shout about it.
         const aborted =
@@ -89,6 +95,7 @@ export function useNotificationHub(enabled: boolean) {
     connectionRef.current = connection;
 
     return () => {
+      disposed = true;
       window.clearTimeout(startTimer);
       connection.stop();
       connectionRef.current = null;
@@ -129,6 +136,7 @@ export function useNotificationHub(enabled: boolean) {
   };
 
   return {
+    connectionState,
     notification,
     clearNotification,
     userNotifications,
