@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, ClipboardList, Clock, Folder, Plus, RefreshCw, Search, Wrench, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../shared/api';
+import { useNotifications } from '../shared/NotificationsContext';
 
 type Milestone = { title: string; due: string; done: boolean };
 type Details = { description: string; location: string; assignee: string; supervisor: string; priority: string; start: string; due: string; progress: number; completionReport: string; materials: string; salesReference: string; purchaseReference: string; approvalReference: string; dependency: string; milestones: Milestone[] };
@@ -55,6 +56,8 @@ function newId() {
 }
 
 export default function TechOperationsPanel() {
+  const { connectionState } = useNotifications();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [people, setPeople] = useState<string[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
@@ -170,7 +173,7 @@ export default function TechOperationsPanel() {
     await mutate(async () => {
       const form = new FormData(); form.append('file', selected);
       await apiJson<void>(itemUrl(item) + '/attachments', { method: 'POST', body: form });
-      setFile(null); setAttachments(await apiJson<Attachment[]>(itemUrl(item) + '/attachments')); await refresh(); setNotice('Attachment uploaded.');
+      setFile(null); if (fileInput.current) fileInput.current.value = ''; setAttachments(await apiJson<Attachment[]>(itemUrl(item) + '/attachments')); await refresh(); setNotice('Attachment uploaded.');
     });
   }
   async function download(a: Attachment) {
@@ -216,14 +219,14 @@ export default function TechOperationsPanel() {
   return <section aria-label="Converge Tech Operations" className="space-y-4 text-zinc-50">
     <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-700 pb-4">
       <div className="flex items-center gap-3"><div className="bg-blue-700 p-3 text-white"><Wrench className="h-6 w-6"/></div><div><p className="text-xs font-semibold uppercase tracking-widest text-blue-700">Converge · Technical Operations</p><h1 className="text-2xl font-bold sm:text-3xl">Operations workspace</h1><p className="text-sm text-zinc-400">Project management and field service coordination</p></div></div>
-      <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-zinc-400">{readError?'Data may be outdated':updated?'Updated '+updated.toLocaleTimeString():'Waiting for data'}</span><button type="button" className={btn} disabled={refreshing||busy} onClick={()=>void refresh()}><RefreshCw className={'h-4 w-4 '+(refreshing?'motion-safe:animate-spin':'')}/>Refresh</button></div>
+      <div className="flex flex-wrap items-center gap-2"><span role="status" className={connectionState==='connected'?'text-xs font-semibold text-emerald-700':'text-xs font-semibold text-amber-800'}>{connectionState==='connected'?'Live updates connected':connectionState==='reconnecting'?'Reconnecting…':connectionState==='connecting'?'Connecting…':'Live updates offline'}</span><span className="text-xs text-zinc-400">{readError?'Data may be outdated':updated?'Updated '+updated.toLocaleTimeString():'Waiting for data'}</span><button type="button" className={btn} disabled={refreshing||busy} onClick={()=>void refresh()}><RefreshCw className={'h-4 w-4 '+(refreshing?'motion-safe:animate-spin':'')}/>Refresh</button></div>
     </header>
     {readError&&<div role="alert" className="border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{readError} · <button className="underline" onClick={()=>void refresh()}>Retry</button></div>}
     {error&&<div role="alert" className="border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
     {notice&&<div role="status" className="flex justify-between border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}><X className="h-4 w-4"/></button></div>}
     <div className="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
       <aside className="self-start border border-zinc-700 bg-zinc-900 p-2"><p className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">Workspace</p><nav aria-label="Tech Operations sections" className="grid grid-cols-2 gap-1 sm:grid-cols-3 lg:grid-cols-1">{sections.map(s=><button type="button" key={s.id} onClick={()=>changeView(s.id)} aria-current={view===s.id?'page':undefined} className={'px-3 py-2 text-left text-sm '+(view===s.id?'border-l-4 border-blue-600 bg-blue-50 font-semibold text-blue-800':'border-l-4 border-transparent text-zinc-200 hover:bg-zinc-950')}>{s.label}</button>)}</nav></aside>
-      <main className="min-w-0 space-y-4">
+      <div className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-bold">{activeSection}</h2><div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={loading||busy||!!readError||projects.length===0} onClick={()=>startCreate('orders')}><Plus className="h-4 w-4"/>Work order</button><button className={primary} type="button" disabled={loading||busy||!!readError} onClick={()=>startCreate('projects')}><Plus className="h-4 w-4"/>Project</button></div></div>
         {create&&<form className={panel+' space-y-3'} onSubmit={createItem}><div className="flex justify-between"><h3 className="font-semibold">New {create==='projects'?'project':'work order'}</h3><button type="button" className={btn} disabled={busy} onClick={()=>setCreate(null)}>Cancel</button></div><label className="block text-sm">Name<input className={field} required maxLength={160} value={title} onChange={e=>{setTitle(e.target.value);draft.current=null;}}/></label>{create==='orders'&&<label className="block text-sm">Parent project<select className={field} required value={parent} onChange={e=>{setParent(e.target.value);draft.current=null;}}><option value="">Select project</option>{projects.map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select></label>}<button className={primary} disabled={busy||!!readError||!title.trim()||(create==='orders'&&!parent)}>{busy?'Saving…':'Create and edit details'}</button></form>}
         {loading?<div className={panel} role="status">Loading operations…</div>:!updated?<div className={panel}>Operations unavailable. Retry above.</div>:<>
@@ -243,7 +246,7 @@ export default function TechOperationsPanel() {
         {view==='reports'&&<div className="border border-zinc-700 bg-zinc-900"><div className="flex flex-wrap justify-between gap-2 p-4"><div><h3 className="font-semibold">Operations report</h3><p className="text-sm text-zinc-400">Export filtered records with project details and deadline flags.</p></div><button className={primary} onClick={exportRecords} disabled={!filtered.length}>Export CSV</button></div>{filters()}{table(filtered)}</div>}
         {view==='activity'&&<div className={panel}><h3 className="font-semibold">Activity history</h3><p className="text-sm text-zinc-400">Latest 250 recorded creation, update and attachment events.</p>{history(activity)}</div>}
         </>}
-      </main>
+      </div>
     </div>
     {edit&&<div ref={editor} tabIndex={-1} className="border-2 border-blue-600 bg-zinc-900 p-4 sm:p-6 scroll-mt-4" onFocus={e=>{if(e.target===e.currentTarget)e.currentTarget.scrollIntoView({block:'start'});}}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs uppercase tracking-wide text-zinc-400">{kind(edit.item)==='projects'?'Project':'Work order'} · {edit.item.id}</p><h2 className="text-xl font-bold">Record details</h2></div><button className={btn} type="button" disabled={busy} onClick={()=>setEdit(null)}><X className="h-4 w-4"/>Close</button></div>
@@ -265,7 +268,7 @@ export default function TechOperationsPanel() {
         {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
         <button className={primary} disabled={busy||!!readError||currentVersion!==edit.item.version||!edit.title.trim()}>{busy?'Saving…':'Save record details'}</button>
       </form>
-      <div className="mt-6 border-t border-zinc-700 pt-4"><h3 className="mb-2 font-semibold">Documents & site photos</h3><p className="mb-3 text-xs text-zinc-400">Up to 10 files per record, 5 MB each. PDF, images, Office documents, CSV or text.</p>{attachmentError&&<p role="alert" className="text-sm text-red-700">{attachmentError}</p>}<div className="flex flex-wrap gap-2"><input key={file?'chosen':'empty'} type="file" aria-label="Attachment" accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,.csv,.txt" className={field+' sm:w-auto'} disabled={busy} onChange={e=>setFile(e.target.files?.[0]||null)}/><button type="button" className={btn} disabled={busy||!!readError||!file||attachments.length>=10} onClick={()=>void upload()}>Upload</button></div>{attachments.map(a=><div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-zinc-800 py-3 text-sm"><span className="break-all">{a.filename} · {Math.ceil(a.size/1024)} KB</span><button type="button" className={btn} onClick={()=>void download(a)}>Download</button></div>)}</div>
+      <div className="mt-6 border-t border-zinc-700 pt-4"><h3 className="mb-2 font-semibold">Documents & site photos</h3><p className="mb-3 text-xs text-zinc-400">Up to 10 files per record, 5 MB each. PDF, images, Office documents, CSV or text.</p>{attachmentError&&<p role="alert" className="text-sm text-red-700">{attachmentError}</p>}<div className="flex flex-wrap gap-2"><input ref={fileInput} key={selectedId} type="file" aria-label="Attachment" accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,.csv,.txt" className={field+' sm:w-auto'} disabled={busy} onChange={e=>setFile(e.target.files?.[0]||null)}/><button type="button" className={btn} disabled={busy||!!readError||!file||attachments.length>=10} onClick={()=>void upload()}>Upload</button></div>{attachments.map(a=><div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-zinc-800 py-3 text-sm"><span className="break-all">{a.filename} · {Math.ceil(a.size/1024)} KB</span><button type="button" className={btn} onClick={()=>void download(a)}>Download</button></div>)}</div>
     </div>}
   </section>;
 }
