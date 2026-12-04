@@ -56,6 +56,10 @@ export function useNotificationHub(enabled: boolean) {
       .withAutomaticReconnect()
       .build();
 
+    const refreshOperations = () => window.dispatchEvent(new Event('converge:tech-operations'));
+    connection.on('TechOperationsChanged', refreshOperations);
+    connection.onreconnected(refreshOperations);
+
     connection.on('NewPurchaseRequest', (payload: NewPurchaseRequestNotification) => {
       setNotification(payload);
     });
@@ -71,7 +75,7 @@ export function useNotificationHub(enabled: boolean) {
     // here instead of being aborted mid-negotiation (which SignalR's own logger
     // reports as a console error on every page load).
     const startTimer = window.setTimeout(() => {
-      connection.start().catch((err) => {
+      connection.start().then(refreshOperations).catch((err) => {
         // Leaving the page (or logging out) mid-negotiation aborts the start;
         // that isn't a real failure, so don't shout about it.
         const aborted =
