@@ -29,5 +29,19 @@ namespace converge_server.Models.DTOs.Client
            before. Approval is optional by policy here, not bypassable by
            accident. */
         public bool SkipApproval { get; set; }
+
+        /* Expanded stage groups on the board: dropping a card into a sub-column
+           (e.g. Site Survey → Completed) records that milestone date for this
+           client, if it isn't recorded already. Applied only after the move
+           itself succeeded. Names are the Client date properties, whitelisted in
+           ClientService.MilestoneLabels. */
+        public int? MilestoneClientId { get; set; }
+        public string? Milestone { get; set; }
+
+        /* Backward moves: dropping a card into an EARLIER sub-column of a group
+           clears that group's later milestone dates for MilestoneClientId (a
+           card sits in the furthest sub-column it has a date for, so this is
+           what moves it back). Same whitelist as Milestone. */
+        public List<string>? ClearMilestones { get; set; }
     }
 }

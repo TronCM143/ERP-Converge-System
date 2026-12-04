@@ -168,6 +168,60 @@ html {
 
    This lives in globals.css, not CrmDashboardPage.css — that file is imported
    by nothing and ships no rules. */
+/* Equal tracks, at least 176px each. Width is the viewport or the tracks'
+   minimum, whichever is larger — NOT max-content: with max-content, one long
+   card line (an address) widened its whole track and pushed columns off-screen. */
 .crm-board {
   grid-template-columns: repeat(var(--crm-columns, 5), minmax(0, 1fr));
+  width: 100%;
+  min-width: calc(var(--crm-columns, 5) * 176px);
+}
+
+.crm-board-viewport {
+  scrollbar-width: none;
+}
+
+.crm-board-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+/* The board's bottom scrollbar: a solid rectangular thumb on a visible track,
+   14px tall so it is easy to grab with a small cursor. Chromium and Safari draw
+   it from the ::-webkit-scrollbar rules — and IGNORE those rules whenever the
+   standard scrollbar-width / scrollbar-color are set (Chrome 121+), which is
+   why the thin bar never changed. The standard properties are therefore given
+   to Firefox only. The track carries the colour, so nothing shows when the
+   board fits and there is nothing to scroll. */
+.crm-board-bottom-scrollbar {
+  background-color: transparent;
+}
+
+.crm-board-bottom-scrollbar::-webkit-scrollbar {
+  height: 14px;
+}
+
+.crm-board-bottom-scrollbar::-webkit-scrollbar-track {
+  background: #dfe6ef;
+}
+
+.crm-board-bottom-scrollbar::-webkit-scrollbar-thumb {
+  background: #5b6b82;
+  border-radius: 0;
+}
+
+.crm-board-bottom-scrollbar::-webkit-scrollbar-thumb:hover,
+.crm-board-bottom-scrollbar::-webkit-scrollbar-thumb:active {
+  background: #3b4a61;
+}
+
+.crm-board-bottom-scrollbar::-webkit-scrollbar-button,
+.crm-board-bottom-scrollbar::-webkit-scrollbar-corner {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .crm-board-bottom-scrollbar {
+    scrollbar-width: auto;
+    scrollbar-color: #5b6b82 #dfe6ef;
+  }
 }

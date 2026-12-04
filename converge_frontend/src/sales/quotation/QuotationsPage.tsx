@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CircleCheck, CloudUpload, FileSearch, FileText, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react';
+import { CircleCheck, CloudUpload, FileSearch, FileText, MoreVertical, Plus, ReceiptText, RefreshCcw, Search, ShoppingCart, Trash2, X } from 'lucide-react';
+import { quotationValidity, validityClass } from './validity';
 import { apiFetch } from '../../shared/api';
 import { queryCache, CACHE_KEYS } from '../../shared/queryCache';
 import { useAuth } from '../../app/AuthContext';
 import { ClientSummary } from '../crm/ClientFormModal';
 import QuotationFormModal from './QuotationFormModal';
+import ProjectMilestones, { pickMilestones, ProjectMilestoneValues, projectProgress } from './ProjectMilestones';
+import EndorseDialog, { Approver, EndorseChoice } from '../crm/EndorseDialog';
+import { boardStage } from '../crm/pipeline';
 
 /* ── Tuning knobs ───────────────────────────────────────────────────────────
    How far, in pixels, the "Send to Purchase" button is pushed in from the left
@@ -31,8 +35,11 @@ const CONTENT_OFFSET_PERCENT = 20;
    will run Name into the quotation number. */
 const NAME_NUDGE_PX = -100;
 
-/* Room the Actions column needs at its narrowest: the labelled Send button,
-   the Drive control, the Delete icon and the gap between the two ends. */
+/* Room the Actions column needs at its narrowest: the labelled Send / Create
+   Order button, the Drive control, the Delete icon and the gap between the two
+   ends. Renew deliberately does NOT live here — widening this column pushed the
+   grid past its container at 1440px and clipped the Actions heading — it sits
+   beside the status pill instead, where the Status track has room for it. */
 const ACTIONS_BASE_PX = 206;
 const ACTIONS_MIN_PX = ACTIONS_BASE_PX + SEND_TO_PURCHASE_OFFSET_PX;
 
@@ -60,7 +67,8 @@ interface QuotationLaborItem {
   lineTotal: number;
 }
 
-interface Quotation {
+// Milestone dates are per project (quotation) — see ProjectMilestones.
+interface Quotation extends ProjectMilestoneValues {
   id: number;
   quotationNumber: string;
   serviceRequestNumber: string;
@@ -79,6 +87,13 @@ interface Quotation {
   laborTotal: number;
   grandTotal: number;
   purchaseRequestId: string | null;
+  /** NotRequired | Pending | Approved | Rejected — sign-off state of this quotation. */
+  approvalState?: string;
+  // Last day the offer stands; null on quotations from before validity existed.
+  validUntil?: string | null;
+  // Set once a won quotation has become a sales order.
+  salesOrderId?: number | null;
+  salesOrderNumber?: string | null;
   createdAt: string;
   materialItems: QuotationMaterialItem[];
   laborItems: QuotationLaborItem[];
@@ -141,10 +156,16 @@ export default function QuotationsPage({
      single value instead of a spacer element in the header and in every row. The
      quotation number is left-aligned inside that track, so it alone stays put.
 
+     It is wrapped in `minmax(104px, …)` so the offset is what gives way when the
+     row is short of room: at 1440px the tracks' minimums add up to ~13px more
+     than the table is wide, which pushed the Actions heading past the right edge.
+     Grid now shrinks the offset by just that much; on wider screens it is the
+     full CONTENT_OFFSET_PERCENT as before.
+
      An inline style rather than a `grid-cols-[…]` class because both the offset
      and the Actions minimum are computed from the knobs at the top of the file,
      and Tailwind only generates classes it can read literally in the source. */
-  const numberCol = `calc(104px + ${CONTENT_OFFSET_PERCENT}%)`;
+  const numberCol = `minmax(104px, calc(104px + ${CONTENT_OFFSET_PERCENT}%))`;
   const gridStyle: React.CSSProperties = {
     display: 'grid',
     gridTemplateColumns: canManage
@@ -163,6 +184,10 @@ export default function QuotationsPage({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  // Project whose milestones dialog is open (the ⋮ at the start of its row).
+  const [milestonesFor, setMilestonesFor] = useState<Quotation | null>(null);
+  // Project being endorsed: the approval request dialog.
+  const [endorsing, setEndorsing] = useState<{ q: Quotation; approvers: Approver[] } | null>(null);
   const [editingQuotation, setEditingQuotation] = useState<Quotation | null>(null);
   // Quotation id awaiting "send to purchasing" confirmation.
   const [confirmSendId, setConfirmSendId] = useState<number | null>(null);
@@ -171,6 +196,10 @@ export default function QuotationsPage({
   const sendTarget = confirmSendId == null ? null : quotations.find((q) => q.id === confirmSendId) ?? null;
   // Quotation awaiting delete confirmation.
   const [confirmDelete, setConfirmDelete] = useState<Quotation | null>(null);
+  // Quotation awaiting "renew at current prices" confirmation.
+  const [confirmRenew, setConfirmRenew] = useState<Quotation | null>(null);
+  // Quotation whose sales order is being created (disables its button).
+  const [creatingOrderId, setCreatingOrderId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   // Which quotation PDFs (by lowercased filename) already live in the client's
   // Drive folder — drives the ✓ / save-to-Drive indicator per row.
@@ -295,6 +324,53 @@ export default function QuotationsPage({
     window.setTimeout(fetchDriveFiles, 6000);
   };
 
+  /* "Endorse" on the current project while the client is in RFQ / Quote:
+     asks admin to approve the endorsement. Nothing moves yet — approving it
+     (approval dashboard) moves the client to Endorsed and records the
+     project's Quote-endorsed date. */
+  const openEndorse = async (q: Quotation) => {
+    let approvers: Approver[] = [];
+    try {
+      const res = await apiFetch('/api/approvals/approvers');
+      if (res.ok) {
+        const list = await res.json();
+        approvers = Array.isArray(list) ? list : [];
+      }
+    } catch (err) {
+      console.error('Failed to load approvers:', err);
+    }
+    setEndorsing({ q, approvers });
+  };
+
+  const confirmEndorse = async (choice: EndorseChoice) => {
+    if (!endorsing) return;
+    const { q } = endorsing;
+    setEndorsing(null);
+    try {
+      setIsLoading(true);
+      const res = await apiFetch(`/api/approvals/submit/${q.id}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          emailUserIds: choice.emailUserIds,
+          smsUserIds: choice.smsUserIds,
+          isPriority: choice.isPriority,
+          purpose: 'Endorse'
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not send it for approval.');
+      }
+      setSuccessMessage(`${q.quotationNumber} sent to admin for endorsement. It moves to Endorsed once approved.`);
+      await fetchQuotations();
+      onQuotationChanged?.();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not send it for approval.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSendToPurchasing = async (quotationId: number) => {
     try {
       setIsLoading(true);
@@ -328,6 +404,60 @@ export default function QuotationsPage({
 
   // Advances the client to the Proposal stage (the "→" quick action). All
   // quotations here belong to this one client, so it's a client-level move.
+
+  /* Renewing creates a NEW draft at current catalog prices and leaves this one
+     as the record of what was offered. The new one opens straight away so it
+     can be checked and sent. */
+  const handleConfirmRenew = async () => {
+    if (!confirmRenew) return;
+    const source = confirmRenew;
+    setConfirmRenew(null);
+    try {
+      setIsLoading(true);
+      const res = await apiFetch(`/api/quotations/${source.id}/renew`, { method: 'POST' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMessage(err.error || 'Could not renew that quotation.');
+        return;
+      }
+      const renewed: Quotation = await res.json();
+      setSuccessMessage(`${source.quotationNumber} renewed as ${renewed.quotationNumber}.`);
+      await fetchQuotations();
+      onQuotationChanged?.();
+      setEditingQuotation(renewed);
+    } catch (err) {
+      console.error(err);
+      setErrorMessage('Server connection error.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  /* Turns a won quotation into a confirmed sales order. Normally automatic when
+     the card enters Won; this is the manual path for quotations approved before
+     orders existed, or if the automatic step failed. */
+  const handleCreateOrder = async (q: Quotation) => {
+    setCreatingOrderId(q.id);
+    try {
+      const res = await apiFetch(`/api/sales-orders/from-quotation/${q.id}`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMessage(err.error || 'Could not create the sales order.');
+        return;
+      }
+      const order = await res.json();
+      setSuccessMessage(`${order.orderNumber} sent to Purchasing.`);
+      await fetchQuotations();
+    } catch (err) {
+      console.error(err);
+      setErrorMessage('Server connection error.');
+    } finally {
+      setCreatingOrderId(null);
+    }
+  };
 
   const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
@@ -450,14 +580,23 @@ export default function QuotationsPage({
             {/* Only this list scrolls. `space-y` is gone: zebra striping only
                 reads as banding when the rows actually touch. */}
             <div className="flex-1 min-h-0 overflow-y-auto border-x border-b border-zinc-700">
-              {filteredQuotations.map((q, rowIndex) => (
-                /* One row, one grid — no side gutters. The Approve (✓), Reject (×)
+              {filteredQuotations.map((q, rowIndex) => {
+                const progress = projectProgress(q);
+                // The client's current project, while the card sits in RFQ / Quote:
+                // the one that can be endorsed from here.
+                const canEndorse =
+                  canManage &&
+                  q.id === client.currentProjectId &&
+                  boardStage(client.stage) === 'Quote' &&
+                  (q.status === 'Draft' || q.status === 'Sent');
+                return (
+                <React.Fragment key={q.id}>
+                {/* One row, one grid — no side gutters. The Approve (✓), Reject (×)
                    and Move-to-Proposal (→) controls that used to sit on the left
                    are gone: those advance the deal, which is CRM's job, and
                    duplicating them here meant two places could change a client's
-                   stage. Actions now holds record-level actions only. */
+                   stage. Actions now holds record-level actions only. */}
                 <div
-                  key={q.id}
                   style={gridStyle}
                   /* Alternating white / pale blue. The tint is deliberately
                      light — rows carry a coloured status pill and an orange
@@ -478,28 +617,108 @@ export default function QuotationsPage({
                       the text — and clicking that empty run would open the
                       quotation. `max-w-full` leaves `truncate` working for the
                       rare over-long number. */}
-                  <button
-                    type="button"
-                    className="quotation-number-link justify-self-start max-w-full font-semibold text-blue-600 hover:text-blue-700 text-left truncate"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setEditingQuotation(q);
-                    }}
-                  >
-                    {q.quotationNumber}
-                  </button>
-                  <span style={nameCellStyle} className="text-zinc-300 truncate">
-                    {q.quotationName}
+                  <span className="flex min-w-0 items-center gap-1 justify-self-start">
+                    {/* ⋮ opens this project's milestones in a dialog. */}
+                    <button
+                      type="button"
+                      aria-label={`Milestones for ${q.quotationNumber}`}
+                      title="Project milestones"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMilestonesFor(q);
+                      }}
+                      className="shrink-0 p-0.5 text-zinc-500 transition-colors hover:text-zinc-50"
+                    >
+                      <MoreVertical className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      className="quotation-number-link max-w-full font-semibold text-blue-600 hover:text-blue-700 text-left truncate"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingQuotation(q);
+                      }}
+                    >
+                      {q.quotationNumber}
+                    </button>
                   </span>
-                  <span className="text-xs text-zinc-500 whitespace-nowrap">
-                    {new Date(q.createdAt).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}
+                  <span style={nameCellStyle} className="flex min-w-0 flex-col">
+                    <span className="text-zinc-300 truncate">{q.quotationName}</span>
+                    {/* Where this project has got to — its furthest milestone. */}
+                    {progress && <span className="truncate text-[11px] text-zinc-500">{progress.label}</span>}
                   </span>
+                  {/* Created date, with the offer's validity under it once it is
+                      close to lapsing or has lapsed - the one date on the row a
+                      salesperson has to act on. Comfortably valid quotes show
+                      nothing extra, so the warning stays a signal. */}
+                  {(() => {
+                    const validity = quotationValidity(q);
+                    const warn = validity.state === 'expired' || validity.state === 'expiring';
+                    return (
+                      <span className="flex min-w-0 flex-col">
+                        <span className="text-xs text-zinc-500 whitespace-nowrap">
+                          {new Date(q.createdAt).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}
+                        </span>
+                        {warn && (
+                          <span
+                            className={`truncate text-[10px] font-bold uppercase leading-tight tracking-wide ${validityClass(validity.state)}`}
+                            title={q.validUntil ? `Valid until ${new Date(`${q.validUntil.slice(0, 10)}T00:00:00`).toLocaleDateString()}` : undefined}
+                          >
+                            {validity.label}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })()}
                   <span className="text-right font-semibold text-zinc-100 tabular-nums whitespace-nowrap">
                     {peso(q.grandTotal)}
                   </span>
-                  <div className="flex justify-end">
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${statusClass(q.status)}`}>
-                      {q.status}
+                  {/* Status pill, with Renew beside it once the offer is close to
+                      lapsing — next to the "Expired" note in the Date cell, and
+                      inside a track (84px) that has room for a 24px icon plus a
+                      Draft/Sent pill. stopPropagation so it doesn't open the row. */}
+                  <div className="flex items-center justify-end gap-1">
+                    {canManage && (() => {
+                      const state = quotationValidity(q).state;
+                      return state === 'expired' || state === 'expiring' ? (
+                        <button
+                          type="button"
+                          title="Renew - new draft at current prices"
+                          aria-label={`Renew ${q.quotationNumber}`}
+                          disabled={isLoading}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmRenew(q);
+                          }}
+                          className="shrink-0 p-1 rounded text-orange-600 hover:text-orange-700 hover:bg-orange-50 transition-colors disabled:opacity-50"
+                        >
+                          <RefreshCcw className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null;
+                    })()}
+                    <span className="flex flex-col items-end gap-1">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${statusClass(q.status)}`}>
+                        {q.status}
+                      </span>
+                      {canEndorse &&
+                        (q.approvalState === 'Pending' ? (
+                          <span className="text-right text-[10px] font-semibold uppercase leading-tight tracking-wide text-amber-700">
+                            Awaiting approval
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            title="Ask admin to approve endorsing this project"
+                            disabled={isLoading}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openEndorse(q);
+                            }}
+                            className="whitespace-nowrap border border-orange-500 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-orange-700 transition-colors hover:bg-orange-50 disabled:opacity-50"
+                          >
+                            Endorse
+                          </button>
+                        ))}
                     </span>
                   </div>
 
@@ -528,6 +747,33 @@ export default function QuotationsPage({
                         {/* Labelled rather than a bare cart icon: this is the one
                             control here that hands the record to another module,
                             and an icon gave no hint of that. */}
+                        {/* Won quotations: the order it became, or the button
+                            that makes one. Draft-only "Send to Purchase" below
+                            can never show on the same row, so they share the
+                            slot without crowding it. */}
+                        {/* The order lives in Purchasing, which sales can't open,
+                            so this is a label — proof the hand-off happened —
+                            not a link. */}
+                        {q.salesOrderId ? (
+                          <span
+                            title="Sales order handed to Purchasing"
+                            className="inline-flex items-center gap-1 border border-emerald-600/40 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700 whitespace-nowrap"
+                          >
+                            <ReceiptText className="h-3.5 w-3.5 shrink-0" />
+                            {q.salesOrderNumber}
+                          </span>
+                        ) : q.status === 'Approved' ? (
+                          <button
+                            type="button"
+                            title="Create a sales order for Purchasing to fulfil"
+                            disabled={creatingOrderId === q.id}
+                            onClick={() => void handleCreateOrder(q)}
+                            className="inline-flex items-center gap-1 border border-orange-500 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-orange-600 hover:bg-orange-50 hover:text-orange-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <ReceiptText className="h-3.5 w-3.5 shrink-0" />
+                            {creatingOrderId === q.id ? 'Creating…' : 'Create Order'}
+                          </button>
+                        ) : null}
                         {q.status === 'Draft' && client.stage === 'Proposal' && (
                           <button
                             type="button"
@@ -573,11 +819,81 @@ export default function QuotationsPage({
                     </div>
                   )}
                 </div>
-              ))}
+                </React.Fragment>
+                );
+              })}
             </div>
           </div>
         )}
       </div>
+
+      {/* Project milestones dialog (the ⋮ on a row). */}
+      {milestonesFor && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-50/40 p-4"
+          onClick={() => setMilestonesFor(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="milestones-title"
+            className="w-full max-w-3xl border border-zinc-700 bg-zinc-900 p-5 shadow-[0_16px_48px_-12px_rgba(15,35,64,0.22)]"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.key === 'Escape' && setMilestonesFor(null)}
+          >
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 id="milestones-title" className="text-[15px] font-bold text-zinc-50">
+                  Milestones · {milestonesFor.quotationNumber}
+                </h2>
+                <p className="truncate text-[12px] text-zinc-400">{milestonesFor.quotationName}</p>
+              </div>
+              <button
+                type="button"
+                autoFocus
+                aria-label="Close"
+                onClick={() => setMilestonesFor(null)}
+                className="p-1 text-zinc-400 transition-colors hover:text-zinc-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <ProjectMilestones
+              quotationId={milestonesFor.id}
+              initial={pickMilestones(milestonesFor)}
+              canEdit={canManage}
+              layout="grid"
+              onSaved={(vals) => {
+                setQuotations((prev) => {
+                  const next = prev.map((x) => (x.id === milestonesFor.id ? { ...x, ...vals } : x));
+                  queryCache.set(CACHE_KEYS.quotationsForClient(client.id), next);
+                  return next;
+                });
+                onQuotationChanged?.();
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Endorse: approval request to admin (purpose "Endorse"). */}
+      <AnimatePresence>
+        {endorsing && (
+          <EndorseDialog
+            clientName={client.name}
+            quotation={{
+              id: endorsing.q.id,
+              number: endorsing.q.quotationNumber,
+              amount: endorsing.q.grandTotal,
+              approvalState: endorsing.q.approvalState ?? null
+            }}
+            approvers={endorsing.approvers}
+            requireApproval
+            onConfirm={(choice) => void confirmEndorse(choice)}
+            onCancel={() => setEndorsing(null)}
+          />
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {isModalOpen && (
@@ -656,6 +972,59 @@ export default function QuotationsPage({
                   onClick={handleConfirmSend}
                 >
                   {isLoading ? 'Sending…' : 'Send to Purchasing'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+        {confirmRenew && (
+          <motion.div
+            className="fixed inset-0 bg-zinc-50/40 z-50 flex items-center justify-center"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setConfirmRenew(null)}
+          >
+            <motion.div
+              className="bg-zinc-900 border border-zinc-700 shadow-[0_16px_48px_-12px_rgba(15,35,64,0.22)] p-6 w-full max-w-md"
+              initial={{ opacity: 0, y: 12, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              onClick={(e) => e.stopPropagation()}
+              role="alertdialog"
+              aria-modal="true"
+            >
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 shrink-0 grid place-items-center h-8 w-8 bg-orange-50 text-orange-600">
+                  <RefreshCcw className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-[15px] font-bold text-zinc-50">Renew {confirmRenew.quotationNumber}?</h3>
+                  <p className="mt-1.5 text-[13px] leading-snug text-zinc-400">
+                    A new draft is created with the same items, re-priced at{' '}
+                    <span className="font-semibold text-zinc-200">current catalog prices</span>, with a fresh validity
+                    period. Discounts, tax and labor carry over.
+                  </p>
+                  <p className="mt-2 text-[12px] italic text-zinc-500">
+                    {confirmRenew.quotationNumber} stays as it is &mdash; it remains the record of what was offered.
+                  </p>
+                </div>
+              </div>
+              <div className="flex gap-2 justify-end mt-5">
+                <button
+                  type="button"
+                  className="px-4 py-2 text-[12px] font-bold uppercase tracking-wide border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800 transition-colors"
+                  onClick={() => setConfirmRenew(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="px-4 py-2 text-[12px] font-bold uppercase tracking-wide bg-zinc-100 text-zinc-950 border border-zinc-100 hover:bg-zinc-200 transition-colors disabled:opacity-50"
+                  disabled={isLoading}
+                  onClick={() => void handleConfirmRenew()}
+                >
+                  Renew
                 </button>
               </div>
             </motion.div>

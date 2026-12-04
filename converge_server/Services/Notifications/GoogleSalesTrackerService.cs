@@ -11,6 +11,10 @@ namespace converge_server.Services.Notifications
     {
         private readonly string? _spreadsheetId;
         private readonly string _sheetName;
+        // Automatic sync on quotation create / edit / milestone change. OFF unless
+        // GoogleSheets:SalesTrackerAutoSync is true — turned off at the user's
+        // request (2026-10-19, "for now"); the hooks stay in QuotationService.
+        private readonly bool _autoSync;
         private readonly string? _keyFilePath;
         private readonly ILogger<GoogleSalesTrackerService> _logger;
 
@@ -21,6 +25,7 @@ namespace converge_server.Services.Notifications
         {
             _spreadsheetId = configuration["GoogleSheets:SalesTrackerSpreadsheetId"];
             _sheetName = configuration["GoogleSheets:SalesTrackerSheetName"] ?? "Sales Tracker";
+            _autoSync = configuration.GetValue("GoogleSheets:SalesTrackerAutoSync", false);
             _logger = logger;
 
             var configuredPath = configuration["GoogleSheets:ServiceAccountKeyPath"];
@@ -33,6 +38,12 @@ namespace converge_server.Services.Notifications
 
         public async Task<bool> SyncQuotationAsync(Quotation quotation, Client client)
         {
+            if (!_autoSync)
+            {
+                _logger.LogDebug("Sales tracker auto-sync is off; skipping quotation {QuotationNumber}.", quotation.QuotationNumber);
+                return false;
+            }
+
             if (string.IsNullOrWhiteSpace(_spreadsheetId) ||
                 _keyFilePath == null ||
                 !File.Exists(_keyFilePath))
@@ -59,29 +70,55 @@ namespace converge_server.Services.Notifications
                     ApplicationName = "Converge"
                 });
 
+                static string FormatDate(DateTime? value) => value?.ToString("yyyy-MM-dd") ?? "";
+
+                var completedAt = client.WonAt ?? client.LostAt ?? DateTime.UtcNow;
+                var turnAroundDays = Math.Max(0, (int)(completedAt - client.CreatedAt).TotalDays);
+                var tax = quotation.GrandTotal - quotation.MaterialsTotal - quotation.LaborTotal;
                 var row = new List<object>
                 {
-                    quotation.ServiceRequestNumber,
+                    "=ROW()-1", // NO.
                     quotation.Status.ToString(),
                     quotation.CreatedAt.ToString("yyyy-MM-dd"),
-                    "",
-                    client.Name,
+                    quotation.ServiceRequestNumber,
                     quotation.QuotationName,
+                    client.Name,
                     client.Address,
                     quotation.ProjectType ?? "",
+                    "", // SALES OWNER is not currently stored.
+                    client.Stage.ToString(),
+                    turnAroundDays,
+                    client.CreatedAt.ToString("yyyy-MM-dd"),
+                    // Milestones are per project: this quotation's own dates.
+                    FormatDate(quotation.SiteSurveyCompletedAt),
+                    FormatDate(quotation.EngineeringDesignEndorsedAt),
+                    FormatDate(quotation.EngineeringDesignCompletedAt),
+                    FormatDate(quotation.SiteSurveyEndorsedAt),
+                    FormatDate(quotation.RfqBomEndorsedAt),
+                    FormatDate(quotation.RfqBomCompletedAt),
+                    FormatDate(quotation.QuoteEndorsedAt),
+                    FormatDate(quotation.QuoteSubmittedAt),
+                    FormatDate(quotation.NegoReviewStartedAt),
+                    FormatDate(quotation.NegoReviewCompletedAt),
+                    FormatDate(client.FirstFollowUpAt),
+                    FormatDate(client.LastFollowUpAt),
+                    FormatDate(client.WonAt),
+                    FormatDate(client.LostAt),
                     quotation.ProcurementType ?? "",
-                    "Direct Quotation",
+                    "", // Quotation Source is not currently stored.
                     quotation.QuotationNumber,
                     quotation.CreatedAt.ToString("yyyy-MM-dd"),
                     quotation.GrandTotal,
+                    tax,
                     quotation.EndorsedBy ?? "",
-                    quotation.EndorsementDate?.ToString("yyyy-MM-dd") ?? "",
+                    FormatDate(quotation.EndorsementDate),
                     quotation.Notes ?? ""
                 };
 
+                var quotedSheetName = $"'{_sheetName.Replace("'", "''")}'";
                 var existing = await sheetsService.Spreadsheets.Values.Get(
                     _spreadsheetId,
-                    $"{_sheetName}!K:K").ExecuteAsync();
+                    $"{quotedSheetName}!AC:AC").ExecuteAsync();
                 var rowIndex = existing.Values?
                     .Select((values, index) => new { values, index })
                     .FirstOrDefault(x => x.values.Count > 0 &&
@@ -93,7 +130,7 @@ namespace converge_server.Services.Notifications
                     var update = sheetsService.Spreadsheets.Values.Update(
                         new ValueRange { Values = new List<IList<object>> { row } },
                         _spreadsheetId,
-                        $"{_sheetName}!A{rowIndex}:P{rowIndex}");
+                        $"{quotedSheetName}!A{rowIndex}:AI{rowIndex}");
                     update.ValueInputOption = SpreadsheetsResource.ValuesResource.UpdateRequest.ValueInputOptionEnum.USERENTERED;
                     await update.ExecuteAsync();
                 }
@@ -102,7 +139,7 @@ namespace converge_server.Services.Notifications
                     var appendRequest = sheetsService.Spreadsheets.Values.Append(
                         new ValueRange { Values = new List<IList<object>> { row } },
                         _spreadsheetId,
-                        $"{_sheetName}!A:P");
+                        $"{quotedSheetName}!A:AI");
                     appendRequest.ValueInputOption = SpreadsheetsResource.ValuesResource.AppendRequest.ValueInputOptionEnum.USERENTERED;
                     appendRequest.InsertDataOption = SpreadsheetsResource.ValuesResource.AppendRequest.InsertDataOptionEnum.INSERTROWS;
                     await appendRequest.ExecuteAsync();

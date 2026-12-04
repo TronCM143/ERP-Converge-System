@@ -1,4 +1,5 @@
 using System;
+using converge_server.Data;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
@@ -6,6 +7,10 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace converge_server.Data.Migrations
 {
+    // [DbContext] is what makes EF discover a migration. This hand-written one
+    // shipped without it (no Designer file), so it was silently skipped and
+    // every inventory-ledger query 500'd on the missing columns.
+    [DbContext(typeof(AppDbContext))]
     [Migration("20260923000000_AddInventoryBorrowReturnFields")]
     public partial class AddInventoryBorrowReturnFields : Migration
     {

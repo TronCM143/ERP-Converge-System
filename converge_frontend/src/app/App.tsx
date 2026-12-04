@@ -26,10 +26,18 @@ const ClientProfilePage = lazy(() => import('../sales/crm/ClientProfilePage'));
 const SalesHistoryPage = lazy(() => import('../sales/SalesHistoryPage'));
 const AdminHomePage = lazy(() => import('../admin/AdminHomePage'));
 const QuotationsListPage = lazy(() => import('../sales/quotation/QuotationsListPage'));
+const SalesOrdersPage = lazy(() => import('../purchasing/SalesOrdersPage'));
+const SolarCalculatorPage = lazy(() => import('../sales/solar/SolarCalculatorPage'));
 const ApprovalDashboardPage = lazy(() => import('../engineer/ApprovalDashboardPage'));
 const ProductsPage = lazy(() => import('../inventory/ProductsPage'));
 const AdminSettingsPage = lazy(() => import('../admin/AdminSettingsPage'));
 const SuppliersPage = lazy(() => import('../purchasing/SuppliersPage'));
+// Odoo-style Purchase: RFQs / purchase orders, vendor bills, analysis.
+const PurchaseOrdersPage = lazy(() => import('../purchasing/purchase/PurchaseOrdersPage'));
+const PurchaseOrderFormPage = lazy(() => import('../purchasing/purchase/PurchaseOrderFormPage'));
+const VendorBillsPage = lazy(() => import('../purchasing/purchase/VendorBillsPage'));
+const VendorBillFormPage = lazy(() => import('../purchasing/purchase/VendorBillFormPage'));
+const PurchaseReportingPage = lazy(() => import('../purchasing/purchase/PurchaseReportingPage'));
 
 /* Shown while a route's chunk downloads. Deliberately plain: a spinner that
    appears for 80ms on a warm cache is worse than a quiet pause. */
@@ -54,6 +62,12 @@ export default function App() {
     <Suspense fallback={<RouteFallback />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+
+      {/* Solar calculator: PUBLIC — anyone can use it, signed in or not, so it
+          sits outside ERPLayout (no app header, no side menu) and has no
+          RequireRole. Safe to expose because it is browser-only: it makes no
+          API calls and shows no company data. Path as requested (camelCase). */}
+      <Route path="/solarCalculator" element={<SolarCalculatorPage />} />
 
       <Route element={<ERPLayout />}>
         <Route path="/" element={<HomeRedirect />} />
@@ -120,6 +134,61 @@ export default function App() {
             is now the chart in the CRM header (SalesTrendChart), and the
             month-by-month detail below still lives at /sales/history. */}
 
+        {/* Sales orders: won deals for purchasing to fulfil. Purchasing manages
+            them; admin reads them for oversight (the API applies the same split).
+            Sales only hands them over, from the won quotation. */}
+        <Route
+          path="/purchasing/orders"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <SalesOrdersPage />
+            </RequireRole>
+          }
+        />
+
+        {/* Purchase orders (RFQ → PO → receive → bill), after Odoo Purchase.
+            "new" is a blank RFQ; the form route takes it as its id. */}
+        <Route
+          path="/purchasing/purchase-orders"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <PurchaseOrdersPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/purchasing/purchase-orders/:purchaseOrderId"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <PurchaseOrderFormPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/purchasing/bills"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <VendorBillsPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/purchasing/bills/:billId"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <VendorBillFormPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/purchasing/reporting"
+          element={
+            <RequireRole role={['purchasing', 'admin']}>
+              <PurchaseReportingPage />
+            </RequireRole>
+          }
+        />
+
         {/* The supplier master. Purchasing owns it; admin can reach it too. */}
         <Route
           path="/purchasing/suppliers"
@@ -135,7 +204,7 @@ export default function App() {
         <Route
           path="/sales/history"
           element={
-            <RequireRole role={['quotation', 'admin']}>
+            <RequireRole role={['quotation', 'inventory', 'admin']}>
               <SalesHistoryPage />
             </RequireRole>
           }
@@ -145,7 +214,7 @@ export default function App() {
         <Route
           path="/inventory"
           element={
-            <RequireRole role={['quotation', 'purchasing', 'admin']}>
+            <RequireRole role={['quotation', 'purchasing', 'inventory', 'admin']}>
               <ProductsPage />
             </RequireRole>
           }
@@ -174,18 +243,18 @@ export default function App() {
         <Route path="/purchasing/bill-of-materials/:billOfMaterialId" element={<Navigate to="/purchasing/purchase-requests?tab=bom" replace />} />
         <Route path="/purchasing/process/:purchaseRequestId" element={<Navigate to="/purchasing/purchase-requests?tab=bom" replace />} />
 
-        /* Settings is open to every signed-in role, and the PAGE decides what
-           each of them sees: everyone gets their own account (password, email,
-           SMS number), admins additionally get the organisation-wide sections.
+        {/* Settings is open to every signed-in role, and the PAGE decides what
+            each of them sees: everyone gets their own account (password, email,
+            SMS number), admins additionally get the organisation-wide sections.
 
-           It was admin-only for a while because the shared version showed sales
-           a page whose every control 403'd. Hiding the sections rather than the
-           page is the right fix — a user who cannot change their own password
-           has to ask an admin to do it for them. */
+            It was admin-only for a while because the shared version showed sales
+            a page whose every control 403'd. Hiding the sections rather than the
+            page is the right fix — a user who cannot change their own password
+            has to ask an admin to do it for them. */}
         <Route
           path="/admin/settings"
           element={
-            <RequireRole role={['admin', 'quotation', 'purchasing', 'engineer']}>
+            <RequireRole role={['admin', 'quotation', 'purchasing', 'engineer', 'inventory']}>
               <AdminSettingsPage />
             </RequireRole>
           }

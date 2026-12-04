@@ -7,7 +7,7 @@ import { queryCache, CACHE_KEYS } from './queryCache';
 import { useAuth } from '../app/AuthContext';
 import './ActivityFeed.css';
 
-interface ActivityEntry {
+export interface ActivityEntry {
   id: number;
   entityType: string;
   entityId: string;
@@ -23,7 +23,7 @@ interface ActivityEntry {
    record it happened to. Rendering is one line per part, always visible — the
    feed used to collapse everything but the event name behind a click, so the
    only way to learn what had actually changed was to expand every row in turn. */
-interface Described {
+export interface Described {
   /** Headline, e.g. "Status changed", "Updated Q260801", "Quotation Approved". */
   title: string;
   /** The change itself, e.g. "Quote → Leads", or a burst's "6 updates". */
@@ -36,8 +36,13 @@ const ENTITY_LABELS: Record<string, string> = {
   Client: 'Client',
   Quotation: 'Quotation',
   PurchaseRequest: 'Purchase request',
-  Product: 'Product'
+  Product: 'Product',
+  SalesOrder: 'Sales order',
+  Invoice: 'Invoice'
 };
+
+/* Sales order statuses are stored as enum names; "InProgress" reads better split. */
+const statusWords = (s?: string) => (s ?? '').replace(/([a-z])([A-Z])/g, '$1 $2');
 
 const entityLabel = (t: string) => ENTITY_LABELS[t] ?? t.replace(/([a-z])([A-Z])/g, '$1 $2');
 
@@ -56,12 +61,31 @@ function recordLabel(entry: ActivityEntry, clientName?: string): string | undefi
   return isJson(entry.newValue) ? undefined : entry.newValue || undefined;
 }
 
-function describe(entry: ActivityEntry, clientName?: string): Described {
+export function describe(entry: ActivityEntry, clientName?: string): Described {
   const label = entityLabel(entry.entityType);
   const record = recordLabel(entry, clientName);
   const clientLine = clientName ? `Client: ${clientName}` : undefined;
 
   switch (entry.action) {
+    // Follow-ups are logged against the client, with the task title in NewValue.
+    case 'FollowUpScheduled':
+      return { title: 'Follow-up scheduled', change: entry.newValue, record: clientLine };
+    case 'FollowUpCompleted':
+      return { title: 'Follow-up done', change: entry.newValue, record: clientLine };
+    case 'Renewed':
+      return {
+        title: 'Quotation renewed',
+        change: entry.oldValue && entry.newValue ? `${entry.oldValue}  →  ${entry.newValue}` : undefined
+      };
+    // Sales-order status moves. Details carries the order number.
+    case 'StatusChanged':
+      return {
+        title: `${label} ${statusWords(entry.newValue).toLowerCase()}`,
+        change: entry.oldValue && entry.newValue
+          ? `${statusWords(entry.oldValue)}  →  ${statusWords(entry.newValue)}`
+          : undefined,
+        record: entry.details?.split(' ')[0]
+      };
     case 'StageChanged':
       return {
         title: 'Status changed',
@@ -105,7 +129,7 @@ function describe(entry: ActivityEntry, clientName?: string): Described {
    to place with the actual clock time and date, which is also what a day divider
    used to carry. en-US explicitly so the order stays 6:00am 06/26/26 rather than
    flipping to day-first on a non-US locale. */
-function timeLabel(iso: string): string {
+export function timeLabel(iso: string): string {
   const d = new Date(iso);
   const clock = d
     .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
@@ -125,17 +149,31 @@ function timeLabel(iso: string): string {
    a busy sales day can't crowd purchasing rows off the page. */
 export type ActivityScope = 'all' | 'sales' | 'purchasing';
 
-const SCOPE_TYPES: Record<ActivityScope, string[]> = {
+export const SCOPE_TYPES: Record<ActivityScope, string[]> = {
   all: [],
-  sales: ['Client', 'Quotation'],
-  purchasing: ['PurchaseRequest', 'Product']
+  sales: ['Client', 'Quotation', 'Invoice'],
+  // Sales orders are fulfilled by purchasing, so their history is purchasing's.
+  purchasing: ['PurchaseRequest', 'Product', 'SalesOrder']
 };
 
-const SCOPE_TITLES: Record<ActivityScope, string> = {
-  all: 'Activity Log',
-  sales: 'Sales Activity',
-  purchasing: 'Purchasing Activity'
-};
+/* Where a row leads. Clicking an entry opens the record it is about — that is
+   the useful destination, and it replaces the old expand-in-place. Quotations
+   go through the quotations list, which resolves the id and opens it in the
+   generator (there is no separate quotation viewer). */
+export function activityTarget(entry: ActivityEntry): string | null {
+  switch (entry.entityType) {
+    case 'Client':
+      return `/sales/clients/${entry.entityId}`;
+    case 'Quotation':
+      return `/sales/quotations?quotation=${entry.entityId}`;
+    case 'SalesOrder':
+      return `/purchasing/orders?order=${entry.entityId}`;
+    case 'PurchaseRequest':
+      return `/purchasing/purchase-requests/${entry.entityId}`;
+    default:
+      return null;
+  }
+}
 
 export default function ActivityFeed({
   onlyMine = false,
@@ -207,22 +245,7 @@ export default function ActivityFeed({
   const nameFor = (entry: ActivityEntry) =>
     entry.entityType === 'Client' ? clientNames.get(entry.entityId) : undefined;
 
-  /* Where a row leads. Clicking an entry opens the record it is about — that is
-     the useful destination, and it replaces the old expand-in-place. Quotations
-     go through the quotations list, which resolves the id and opens it in the
-     generator (there is no separate quotation viewer). */
-  const targetFor = (entry: ActivityEntry): string | null => {
-    switch (entry.entityType) {
-      case 'Client':
-        return `/sales/clients/${entry.entityId}`;
-      case 'Quotation':
-        return `/sales/quotations?quotation=${entry.entityId}`;
-      case 'PurchaseRequest':
-        return `/purchasing/purchase-requests/${entry.entityId}`;
-      default:
-        return null;
-    }
-  };
+  const targetFor = activityTarget;
 
   const query = searchQuery.trim().toLowerCase();
   const matches = (entry: ActivityEntry) => {
@@ -263,7 +286,16 @@ export default function ActivityFeed({
   return (
     <div className="activity-feed">
       <div className="activity-feed__header">
-        <div className="activity-feed__title">{SCOPE_TITLES[scope]}</div>
+        <div className="activity-feed__search">
+          <Search className="activity-feed__search-icon h-3.5 w-3.5" />
+          <input
+            type="text"
+            className="activity-feed__search-input"
+            placeholder="Search activity..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </div>
         <button
           className="activity-feed__refresh"
           type="button"
@@ -275,17 +307,6 @@ export default function ActivityFeed({
             <RefreshCw className="h-3.5 w-3.5" />
           </span>
         </button>
-      </div>
-
-      <div className="activity-feed__search">
-        <Search className="activity-feed__search-icon h-3.5 w-3.5" />
-        <input
-          type="text"
-          className="activity-feed__search-input"
-          placeholder="Search activity…"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
       </div>
 
       <div className="activity-feed__list">

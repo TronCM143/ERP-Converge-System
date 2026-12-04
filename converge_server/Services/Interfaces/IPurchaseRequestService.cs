@@ -16,5 +16,6 @@ namespace converge_server.Services.Interfaces
         Task<PurchaseRequest> MarkSeenAsync(Guid purchaseRequestId);
         Task<PurchaseRequest> SaveRequestAttachmentAsync(Guid purchaseRequestId, IFormFile file, string contentRootPath);
         Task<PurchaseRequest> SubmitRequestAsync(Guid purchaseRequestId, string actorUsername, List<string>? notifyEmails = null);
+        Task<PurchaseRequest> DecideOrderApprovalAsync(Guid purchaseRequestId, bool approve, string actorUsername, string? note);
     }
 }

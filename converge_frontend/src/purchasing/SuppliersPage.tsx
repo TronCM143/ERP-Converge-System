@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Search } from 'lucide-react';
 import { apiFetch } from '../shared/api';
 import { peso } from './purchasingShared';
+import PurchasingNav from './purchase/PurchasingNav';
 
 /* The supplier master: who purchasing buys from, and what was bought.
 
@@ -189,15 +190,11 @@ export default function SuppliersPage() {
     'sticky top-0 z-10 bg-zinc-900 px-3 py-2 border-b border-zinc-700 text-left text-[11px] text-zinc-300 uppercase tracking-wide';
 
   return (
-    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col">
+    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col pt-[2.5vh]">
+      <div className="shrink-0 px-4">
+        <PurchasingNav />
+      </div>
       <div className="shrink-0 flex flex-wrap items-center gap-3 border-b border-zinc-800 px-4 py-3">
-        <button
-          type="button"
-          onClick={() => navigate('/purchasing/purchase-requests')}
-          className="rounded px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-        >
-          ← Bill of Materials
-        </button>
         <h1 className="mr-2 text-[15px] font-bold uppercase tracking-wide text-zinc-200">Suppliers</h1>
 
         <div className="relative">
@@ -341,6 +338,14 @@ export default function SuppliersPage() {
                           className="text-[12px] text-blue-600 hover:text-blue-700"
                         >
                           {expanded === s.id ? 'Hide history' : 'History'}
+                        </button>
+                        {/* Odoo's vendor "Purchases" smart button: this vendor's orders. */}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/purchasing/purchase-orders?vendor=${s.id}`)}
+                          className="text-[12px] text-blue-600 hover:text-blue-700"
+                        >
+                          Purchases
                         </button>
                         <button
                           type="button"

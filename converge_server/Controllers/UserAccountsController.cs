@@ -77,7 +77,7 @@ namespace converge_server.Controllers
 
         // The roles the app actually understands. A typo here would create an
         // account that can sign in and reach nothing, so it is a whitelist.
-        private static readonly string[] AllowedRoles = { "quotation", "purchasing", "admin", "engineer" };
+        private static readonly string[] AllowedRoles = { "quotation", "purchasing", "inventory", "admin", "engineer" };
 
         [HttpPost]
         public async Task<IActionResult> CreateUser([FromBody] CreateUserDto dto)

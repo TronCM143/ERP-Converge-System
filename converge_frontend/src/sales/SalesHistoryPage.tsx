@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { apiFetch } from '../shared/api';
+import { useAuth } from '../app/AuthContext';
 import { pesoExact } from './crm/crmFormat';
 
 interface SalesDeal {
@@ -32,6 +33,10 @@ interface SalesHistory {
    dashboard can stay a workspace rather than a reporting page. */
 export default function SalesHistoryPage() {
   const navigate = useNavigate();
+  // Inventory can read this page but not the CRM or client profiles, so for
+  // that role the back link and the per-deal links would only bounce home.
+  const { role } = useAuth();
+  const canOpenCrm = role === 'quotation' || role === 'admin';
   const [year, setYear] = useState(new Date().getFullYear());
   const [data, setData] = useState<SalesHistory | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -59,13 +64,15 @@ export default function SalesHistoryPage() {
   return (
     <div className="min-h-full app-surface">
       <div className="px-6 pt-4 pb-3">
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 text-[13px] text-zinc-400 hover:text-zinc-100 transition-colors"
-          onClick={() => navigate('/sales/crm')}
-        >
-          <ArrowLeft className="h-4 w-4" /> CRM
-        </button>
+        {canOpenCrm && (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 text-[13px] text-zinc-400 hover:text-zinc-100 transition-colors"
+            onClick={() => navigate('/sales/crm')}
+          >
+            <ArrowLeft className="h-4 w-4" /> CRM
+          </button>
+        )}
       </div>
 
       <div className="px-6 pb-12">
@@ -152,8 +159,9 @@ export default function SalesHistoryPage() {
                           <button
                             key={`${d.clientId}-${i}`}
                             type="button"
+                            disabled={!canOpenCrm}
                             onClick={() => navigate(`/sales/clients/${d.clientId}`)}
-                            className="flex items-center justify-between gap-4 py-1.5 text-left border-t border-zinc-800/60 hover:bg-zinc-900/60 transition-colors px-1"
+                            className={`flex items-center justify-between gap-4 py-1.5 text-left border-t border-zinc-800/60 transition-colors px-1 ${canOpenCrm ? 'hover:bg-zinc-900/60' : 'cursor-default'}`}
                           >
                             <span className="text-[13px] text-zinc-200 truncate">{d.clientName}</span>
                             <span className="flex items-center gap-4 shrink-0">

@@ -140,3 +140,78 @@
   font-size: 11px;
   height: auto;
 }
+
+.admin-settings__sales-settings {
+  max-width: 640px;
+}
+
+.admin-settings__section {
+  border-top: 1px solid #ccd6e6;
+  padding: 14px 0 16px;
+}
+
+.admin-settings__section h2 {
+  margin: 0 0 10px;
+  color: #2b446b;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.admin-settings__setting-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 32px;
+  color: #2b446b;
+  font-size: 12px;
+}
+
+.admin-settings__setting-row label {
+  width: 150px;
+}
+
+.admin-settings__setting-row select,
+.admin-settings__inline-control input {
+  border: 1px solid #ccd6e6;
+  border-radius: 2px;
+  background: #fff;
+  color: #2b446b;
+  font-size: 12px;
+  padding: 4px 7px;
+}
+
+.admin-settings__inline-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-settings__inline-control input {
+  width: 52px;
+}
+
+.admin-settings__check-row {
+  display: block;
+  margin: 7px 0;
+  color: #2b446b;
+  font-size: 12px;
+}
+
+.admin-settings__check-row input {
+  margin-right: 8px;
+  accent-color: #e87516;
+}
+
+.admin-settings__sales-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.admin-settings__saved {
+  color: #16803c;
+  font-size: 11px;
+}

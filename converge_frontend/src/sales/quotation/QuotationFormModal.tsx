@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, CloudUpload, Database, Download, Eye, GripVertical, History, Info, Mail, Pencil, Plus, Sparkles, SquarePen, Upload, X } from 'lucide-react';
+import { CheckCircle2, CloudUpload, Database, Download, GripVertical, History, Info, Mail, Milestone, Pencil, Plus, ShoppingCart, Sparkles, SquarePen, Upload, X } from 'lucide-react';
 import { DndContext, DragEndEvent, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -9,6 +9,9 @@ import { queryCache, CACHE_KEYS } from '../../shared/queryCache';
 import { formatProductName } from '../../shared/formatProductName';
 import { ClientSummary } from '../crm/ClientFormModal';
 import ProductFormModal from '../../inventory/ProductFormModal';
+import { matchSolarItem, SolarHandoffItem } from '../solar/solarHandoff';
+import ProjectMilestones, { pickMilestones, ProjectMilestoneValues } from './ProjectMilestones';
+import { PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, shortenProductName } from '../../inventory/productNameLimit';
 import { Product as InventoryProduct } from '../../inventory/ProductsPage';
 import SendQuotationPdfDialog from './SendQuotationPdfDialog';
 import QuotationPreviewModal from './QuotationPreviewModal';
@@ -115,7 +118,8 @@ interface ProductSuggestion {
 }
 
 // Shape of an existing quotation passed in for editing (matches the API response).
-export interface EditableQuotation {
+// Milestone dates are per project — this quotation's own (ProjectMilestones).
+export interface EditableQuotation extends ProjectMilestoneValues {
   id: number;
   quotationNumber: string;
   serviceRequestNumber: string;
@@ -132,6 +136,8 @@ export interface EditableQuotation {
   endorsedBy: string | null;
   endorsementDate: string | null;
   salesPerson: string | null;
+  /** Set once the quotation has been sent to purchasing as a purchase request. */
+  purchaseRequestId?: string | null;
   materialItems: {
     productId: number | null;
     itemName: string;
@@ -230,7 +236,8 @@ export default function QuotationFormModal({
   quotation,
   onClose,
   onCreated,
-  readOnly
+  readOnly,
+  initialItems
 }: {
   /** When provided the quotation is locked to this client; otherwise the form shows a client picker. */
   client?: ClientSummary | null;
@@ -240,6 +247,8 @@ export default function QuotationFormModal({
   onCreated?: (quotationNumber: string, clientId: number) => void;
   /** Forces view-only regardless of status — used for roles that may look but not write (admin). */
   readOnly?: boolean;
+  /** New quotations only: product lines pre-filled from the solar calculator. */
+  initialItems?: SolarHandoffItem[];
 }) {
   const [products, setProducts] = useState<Product[]>(
     () => queryCache.get<Product[]>(CACHE_KEYS.products) ?? []
@@ -258,8 +267,32 @@ export default function QuotationFormModal({
   const [quotationName, setQuotationName] = useState(quotation?.quotationName ?? '');
   const [projectType, setProjectType] = useState(quotation?.projectType ?? '');
   const [procurementType, setProcurementType] = useState(quotation?.procurementType ?? '');
+  /* Solar calculator lines, keyed by the row they became. Each starts as a
+     "not in catalog" line with the part's description, and is upgraded to the
+     catalog product once the catalog has loaded and an EXACT match exists (see
+     matchSolarItem) — but only while the salesperson hasn't touched that row. */
+  const solarRowItems = useRef(new Map<string, SolarHandoffItem>());
   const [productRows, setProductRows] = useState<ProductDraftRow[]>(() =>
-    quotation && quotation.materialItems.length > 0
+    !quotation && initialItems && initialItems.length > 0
+      ? initialItems.map((item) => {
+          const id = newRowId();
+          solarRowItems.current.set(id, item);
+          return {
+            id,
+            productId: null,
+            productLabel: item.description,
+            quantity: item.quantity,
+            unit: item.unit,
+            // The calculator's estimate; replaced by the catalog price if the
+            // line matches a real product.
+            unitPrice: item.unitPrice ?? null,
+            discountAmount: 0,
+            taxPercent: 0,
+            note: '',
+            showNote: false
+          };
+        })
+      : quotation && quotation.materialItems.length > 0
       ? quotation.materialItems.map((mi) => ({
           id: newRowId(),
           productId: mi.productId,
@@ -361,7 +394,12 @@ export default function QuotationFormModal({
      matches and closes on a click anywhere outside it. Keyed by prompt text so a
      dismissal sticks for THAT search — reopening on the next keystroke would
      make the close button pointless. */
-  const [suggestionsDismissedFor, setSuggestionsDismissedFor] = useState<string | null>(null);
+  /* Opened from the solar calculator the product list is already filled, so the
+     "Matching past work" panel starts dismissed (for the empty prompt) instead of
+     covering those lines. Typing a prompt brings it back as usual. */
+  const [suggestionsDismissedFor, setSuggestionsDismissedFor] = useState<string | null>(
+    initialItems && initialItems.length > 0 ? '' : null
+  );
   const suggestionsRef = useRef<HTMLDivElement>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [contactNumber, setContactNumber] = useState(client?.contactNumber ?? '');
@@ -390,14 +428,18 @@ export default function QuotationFormModal({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const productsById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
-  // Post-save (new quotation only): offers Download PDF / Email it before
-  // handing off to the parent's onCreated (which closes this modal).
+  // Post-save (new quotation only): shows the PDF preview (Download / Send by
+  // email in its top bar) before handing off to the parent's onCreated.
   const [createdQuotation, setCreatedQuotation] = useState<{ id: number; quotationNumber: string } | null>(null);
-  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [sendDialogCandidates, setSendDialogCandidates] = useState<EmailCandidate[] | null>(null);
   const [postSaveMessage, setPostSaveMessage] = useState<string | null>(null);
   // Audit-trail drawer, opened from the header's "View activity".
   const [isActivityOpen, setIsActivityOpen] = useState(false);
+  /* Project milestones popup, opened from the header (left of View activity).
+     The dates last saved from it are kept here, so reopening the popup shows
+     them rather than the copy the modal was opened with. */
+  const [isMilestonesOpen, setIsMilestonesOpen] = useState(false);
+  const [savedMilestones, setSavedMilestones] = useState<ProjectMilestoneValues | null>(null);
 
   /* Header feedback for the PDF actions (emailed / saved to Drive). This modal
      has no toast container, and postSaveMessage only renders on the post-create
@@ -405,9 +447,16 @@ export default function QuotationFormModal({
      clears itself. */
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [isSavingToDrive, setIsSavingToDrive] = useState(false);
-  // Preview of the real PDF, opened before committing to a download or a send.
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  /* Preview of the real PDF. The header's Download and Email buttons open THIS
+     rather than acting directly: a file is saved only by the preview's own
+     Download button, and an email only goes out from its "Send by email". The
+     mode just decides which of the two is the highlighted action. */
+  const [previewMode, setPreviewMode] = useState<'download' | 'email' | null>(null);
   const [isSubmittingApproval, setIsSubmittingApproval] = useState(false);
+  // "Send to purchase": confirm dialog, in-flight flag, and the PR it became.
+  const [isSendPrOpen, setIsSendPrOpen] = useState(false);
+  const [isSendingPr, setIsSendingPr] = useState(false);
+  const [sentPrNumber, setSentPrNumber] = useState<string | null>(null);
   /* Whether a Drive folder is actually wired up for this client. Same probe the
      quotations list uses, for the same reason: without it the Drive button is
      offered on installations that have no Drive connected and just fails. */
@@ -469,11 +518,12 @@ export default function QuotationFormModal({
   useEffect(() => {
     if (!isLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !sendDialogCandidates && !isActivityOpen && !editingProduct) onClose();
+      if (e.key === 'Escape' && isSendPrOpen && !isSendingPr) { setIsSendPrOpen(false); return; }
+      if (e.key === 'Escape' && !sendDialogCandidates && !isActivityOpen && !editingProduct && !previewMode && !isSendPrOpen) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isLocked, onClose, sendDialogCandidates, isActivityOpen, editingProduct]);
+  }, [isLocked, onClose, sendDialogCandidates, isActivityOpen, editingProduct, previewMode, isSendPrOpen, isSendingPr]);
 
   // Header feedback is transient — it reports that something was sent or
   // archived, not a state worth keeping on screen.
@@ -620,28 +670,6 @@ export default function QuotationFormModal({
     }
   };
 
-  const handleDownloadPdf = async () => {
-    const id = createdQuotation?.id ?? savedQuotationId;
-    if (!id) return;
-    try {
-      setIsDownloadingPdf(true);
-      const res = await apiFetch(`/api/quotations/${id}/pdf`);
-      if (!res.ok) throw new Error(`PDF request failed with ${res.status}`);
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${displayQuotationNumber}.pdf`;
-      link.click();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Failed to download quotation PDF:', err);
-      setErrorMessage('Could not download the PDF.');
-    } finally {
-      setIsDownloadingPdf(false);
-    }
-  };
-
   // Re-seed the editable contact/email fields whenever the resolved client
   // changes identity (client list finishes loading, or the user picks a
   // different client) - but not on every render, so in-progress edits here
@@ -670,6 +698,26 @@ export default function QuotationFormModal({
       }
     })();
   }, [selectedClient?.id]);
+
+  // Upgrade untouched solar lines to catalog products once the catalog is in.
+  useEffect(() => {
+    if (solarRowItems.current.size === 0 || products.length === 0) return;
+    setProductRows((rows) =>
+      rows.map((r) => {
+        const item = solarRowItems.current.get(r.id);
+        if (
+          !item ||
+          r.productId != null ||
+          r.productLabel !== item.description ||
+          r.unitPrice !== (item.unitPrice ?? null)
+        ) return r;
+        const match = matchSolarItem(item, products);
+        if (!match) return r;
+        solarRowItems.current.delete(r.id);
+        return { ...r, productId: match.id, productLabel: formatProductName(match.productName), unitPrice: match.price };
+      })
+    );
+  }, [products]);
 
   useEffect(() => {
     (async () => {
@@ -1082,12 +1130,18 @@ export default function QuotationFormModal({
     if (!name) return;
     try {
       setIsQuickAdding(true);
+      /* A row's text can be far longer than a product name may be (an AI line,
+         a pasted web title) — that used to fail the INSERT with a bare 500.
+         The name is shortened to fit and the full text kept as the description,
+         so nothing typed is lost. */
+      const tooLong = name.length > PRODUCT_NAME_MAX;
       const created = await apiJson<InventoryProduct>('/api/products', {
         method: 'POST',
         body: JSON.stringify({
           category: 'Uncategorized',
           brand: 'Generic',
-          productName: name,
+          productName: tooLong ? shortenProductName(name) : name,
+          description: tooLong ? name.slice(0, PRODUCT_DESCRIPTION_MAX) : null,
           price: productRows[idx]?.unitPrice ?? 0
         })
       });
@@ -1255,29 +1309,6 @@ export default function QuotationFormModal({
     onClose();
   };
 
-  const handleDownloadCreatedPdf = async () => {
-    if (!createdQuotation) return;
-    setIsDownloadingPdf(true);
-    try {
-      const res = await apiFetch(`/api/quotations/${createdQuotation.id}/pdf`);
-      if (!res.ok) throw new Error(`Download failed with ${res.status}`);
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${createdQuotation.quotationNumber}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Failed to download PDF:', err);
-      setPostSaveMessage('Failed to download PDF.');
-    } finally {
-      setIsDownloadingPdf(false);
-    }
-  };
-
   const handleOpenSendDialog = async () => {
     let candidates: EmailCandidate[] = [];
     try {
@@ -1333,7 +1364,7 @@ export default function QuotationFormModal({
       const res = await apiFetch(`/api/approvals/submit/${pdfQuotationId}`, { method: 'POST' });
       if (res.ok) {
         setActionMessage('Sent for approval.');
-        setIsPreviewOpen(false);
+        setPreviewMode(null);
       } else {
         const err = await res.json().catch(() => ({}));
         setErrorMessage(err.error || 'Could not send this quotation for approval.');
@@ -1345,6 +1376,38 @@ export default function QuotationFormModal({
       setIsSubmittingApproval(false);
     }
   };
+
+  /* Hands the saved quotation to purchasing as a purchase request: project name,
+     each line's quantity, unit and quoted price, and the quotation PDF go with
+     it (see SendToPurchasingAsync). Any pending autosave is flushed first so
+     purchasing gets what is on screen, not the last background save. */
+  const handleSendToPurchase = async () => {
+    if (!pdfQuotationId) return;
+    setIsSendingPr(true);
+    setErrorMessage(null);
+    try {
+      if (!isLocked && selectedClient && productRows.some((r) => r.productId && r.quantity > 0)) {
+        if (autoSaveTimer.current) window.clearTimeout(autoSaveTimer.current);
+        await autoSaveDraft();
+      }
+      const res = await apiFetch(`/api/quotations/${pdfQuotationId}/send-to-purchasing`, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Could not send to purchasing.');
+      setSentPrNumber(body.prNumber);
+      setActionMessage(`Sent to purchasing as ${body.prNumber}.`);
+      setIsSendPrOpen(false);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not send to purchasing.');
+      setIsSendPrOpen(false);
+    } finally {
+      setIsSendingPr(false);
+    }
+  };
+
+  const alreadySentToPurchase = Boolean(sentPrNumber || quotation?.purchaseRequestId);
+  // Only a draft can hold unsaved "not in catalog" rows; a saved quotation's
+  // lines are all on the server and all go.
+  const unmatchedLineCount = isLocked ? 0 : productRows.filter((r) => !r.productId && r.productLabel.trim()).length;
 
   const handleSaveToDrive = async () => {
     if (!pdfQuotationId) return;
@@ -1427,6 +1490,18 @@ export default function QuotationFormModal({
           <div className="flex items-center gap-3">
             {errorMessage && <span className="text-sm text-red-600">{errorMessage}</span>}
 
+            {/* This project's pipeline milestones, as a popup. Needs a saved
+                record — a new quotation has nothing to attach dates to yet. */}
+            <button
+              type="button"
+              onClick={() => setIsMilestonesOpen(true)}
+              disabled={!pdfQuotationId}
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-orange-600 hover:bg-orange-50 hover:text-orange-700 transition-colors disabled:opacity-40 disabled:hover:bg-transparent"
+              title={pdfQuotationId ? "This project's milestone dates" : 'Save the draft first to record milestones'}
+            >
+              <Milestone className="h-4 w-4" /> Project milestones
+            </button>
+
             {/* Tamper trail. Sits left of Download and, like it, needs a saved
                 record — there is nothing to audit until the quotation exists.
                 Reads the same audit log the activity feed does, scoped to this
@@ -1445,27 +1520,15 @@ export default function QuotationFormModal({
               <History className="h-4 w-4" /> View activity
             </button>
 
-            {/* The three PDF actions. Download replaces the old close button —
-                closing is still the footer's Cancel. All three need a saved
-                record, so all three are disabled until the draft has an id; they
-                are equally available on a finished quotation, which is the whole
-                point of this screen also being the viewer. */}
-            {/* Sits before Download and Email deliberately: the point of a
-                preview is to be the step BEFORE the irreversible one. */}
+            {/* The three PDF actions. All three need a saved record, so all
+                three are disabled until the draft has an id; they are equally
+                available on a finished quotation, which is the whole point of
+                this screen also being the viewer. Download and Email open the
+                preview first — nothing is saved or sent from these icons. */}
             <button
               type="button"
-              onClick={() => setIsPreviewOpen(true)}
+              onClick={() => setPreviewMode('download')}
               disabled={!pdfQuotationId}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-40 disabled:hover:bg-transparent"
-              title={pdfQuotationId ? 'Preview the quotation' : 'Save the draft first to preview it'}
-            >
-              <Eye className="h-4 w-4" /> Preview
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              disabled={!pdfQuotationId || isDownloadingPdf}
               className="p-2 hover:bg-zinc-700/50 rounded transition-colors text-zinc-400 hover:text-zinc-50 disabled:opacity-40 disabled:hover:bg-transparent"
               title={pdfQuotationId ? 'Download PDF' : 'Save the draft first to download a PDF'}
             >
@@ -1474,12 +1537,31 @@ export default function QuotationFormModal({
 
             <button
               type="button"
-              onClick={handleOpenSendDialog}
+              onClick={() => setPreviewMode('email')}
               disabled={!pdfQuotationId}
               className="p-2 hover:bg-zinc-700/50 rounded transition-colors text-zinc-400 hover:text-zinc-50 disabled:opacity-40 disabled:hover:bg-transparent"
               title={pdfQuotationId ? 'Send PDF by email' : 'Save the draft first to email a PDF'}
             >
               <Mail className="h-5 w-5" />
+            </button>
+
+            {/* Send to purchase: raises the purchase request from this quotation.
+                Needs a saved record and can happen once per quotation. */}
+            <button
+              type="button"
+              onClick={() => setIsSendPrOpen(true)}
+              disabled={!pdfQuotationId || alreadySentToPurchase || isSendingPr || Boolean(readOnly)}
+              className="inline-flex items-center gap-1.5 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-40 disabled:hover:bg-transparent"
+              title={
+                alreadySentToPurchase
+                  ? `Already sent to purchasing${sentPrNumber ? ` as ${sentPrNumber}` : ''}`
+                  : pdfQuotationId
+                    ? 'Send to purchasing as a purchase request'
+                    : 'Save the draft first to send it to purchasing'
+              }
+            >
+              <ShoppingCart className="h-4 w-4" />
+              {alreadySentToPurchase ? 'Sent to purchase' : 'Send to purchase'}
             </button>
 
             {/* Hidden unless this client actually has a Drive folder wired up —
@@ -1514,30 +1596,26 @@ export default function QuotationFormModal({
         </div>
 
         {createdQuotation ? (
-          <div className="flex-1 flex items-center justify-center p-6">
-            <div className="max-w-sm w-full text-center space-y-5">
+          <div className="flex min-h-0 flex-1 flex-col p-4">
+            <div className="mb-3 text-center">
               <CheckCircle2 className="h-10 w-10 text-emerald-600 mx-auto" />
               <div>
                 <h3 className="text-lg font-bold text-zinc-50">Quotation {createdQuotation.quotationNumber} created</h3>
                 <p className="text-sm text-zinc-400 mt-1">Share it now, or find it later from the quotations list.</p>
               </div>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={handleDownloadCreatedPdf}
-                  disabled={isDownloadingPdf}
-                  className="w-full px-3 py-2 border border-zinc-700/60 bg-zinc-900/40 hover:bg-zinc-700/40 text-zinc-50 rounded-md transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  <Download className="h-4 w-4" /> {isDownloadingPdf ? 'Downloading…' : 'Download PDF'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenSendDialog}
-                  className="w-full px-3 py-2 border border-zinc-700/60 bg-zinc-900/40 hover:bg-zinc-700/40 text-zinc-50 rounded-md transition-colors flex items-center justify-center gap-2"
-                >
-                  <Mail className="h-4 w-4" /> Email it
-                </button>
-              </div>
+            </div>
+            {/* Download and Send by email live in the preview's own top bar —
+                the only place either happens. The duplicate buttons that sat
+                under the preview are gone. */}
+            <QuotationPreviewModal
+              inline
+              quotationId={createdQuotation.id}
+              quotationNumber={createdQuotation.quotationNumber}
+              onClose={() => undefined}
+              onEmail={() => void handleOpenSendDialog()}
+              canSubmitForApproval={false}
+            />
+            <div className="mt-3 flex flex-col items-center gap-1.5">
               {postSaveMessage && <p className="text-xs text-zinc-400">{postSaveMessage}</p>}
               <button
                 type="button"
@@ -1547,7 +1625,7 @@ export default function QuotationFormModal({
                 Done
               </button>
             </div>
-          </div>
+            </div>
         ) : (
         <form
           onSubmit={handleCreateQuotation}
@@ -1565,13 +1643,14 @@ export default function QuotationFormModal({
         {/* min-h-0 is what makes the nested scrolling work: without it a flex/grid
             child refuses to shrink below its content, so the inner scroll areas
             never get a bounded height and the whole panel scrolls instead. */}
-        {/* A fieldset, not a div: `disabled` on it disables every control inside
-            in one stroke, which is what makes "view only" true for a finished
-            quotation rather than letting someone type into fields that will
-            never commit. min-w-0 undoes the fieldset's `min-width: min-content`,
-            which would otherwise stop the grid shrinking. */}
-        <fieldset
-          disabled={isLocked}
+        {/* The three-column grid. Inside it, `disabled` fieldsets switch off
+            every control in one stroke, which is what makes "view only" true for
+            a finished quotation. They are `display: contents`, so they don't
+            disturb the grid — and there are two of them so the project
+            milestones at the bottom of the right column stay OUTSIDE: those
+            track the work, not the offer, and stay editable on a sent or won
+            quotation. */}
+        <div
           className="px-6 pb-6 pt-3 grid gap-6 flex-1 min-h-0 min-w-0"
           style={{
             gridTemplateColumns: '320px 1fr 280px',
@@ -1582,6 +1661,7 @@ export default function QuotationFormModal({
             gridTemplateRows: 'minmax(0, 1fr)'
           }}
         >
+        <fieldset disabled={isLocked} className="contents">
           {/* Left column: quotation + client info — minimal, placeholders only.
               `relative` anchors the suggestions panel that opens beside it. */}
           <div className="col-span-1 relative flex flex-col gap-3 min-h-0">
@@ -1678,7 +1758,7 @@ export default function QuotationFormModal({
               <input
                 type="text"
                 className="min-w-0 px-3 py-2 border border-zinc-700/60 rounded-md bg-zinc-900/40 text-zinc-50 placeholder-zinc-500 focus:outline-none focus:bg-zinc-700/40 transition-colors"
-                placeholder="Endorsed by (optional)"
+                placeholder="Endorsed by"
                 value={endorsedBy}
                 onChange={(e) => setEndorsedBy(e.target.value)}
               />
@@ -2278,6 +2358,8 @@ export default function QuotationFormModal({
             </div>
           </div>
 
+        </fieldset>
+
           {/* Right column: labor + totals */}
           {/* The whole column scrolls as one unit, and the summary block is its
               natural height rather than `flex-1`. Previously the summary was
@@ -2285,6 +2367,7 @@ export default function QuotationFormModal({
               the very bottom of the viewport, far from the total they act on.
               Now the buttons sit immediately under the Grand Total. */}
           <div className="col-span-1 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
+          <fieldset disabled={isLocked} className="contents">
           <div className="space-y-4">
             <h3 className="text-sm font-bold text-zinc-300 uppercase">Summary</h3>
 
@@ -2433,11 +2516,66 @@ export default function QuotationFormModal({
                 </button>
               </div>
             )}
+          </fieldset>
+
           </div>
-        </fieldset>
+        </div>
         </form>
         )}
       </motion.div>
+
+      {/* Project milestones popup (header button). Same grid as the ⋮ dialog
+          on the client profile; each date saves as it is changed. */}
+      <AnimatePresence>
+        {isMilestonesOpen && pdfQuotationId && (
+          <motion.div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-50/40 p-6"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setIsMilestonesOpen(false)}
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="generator-milestones-title"
+              className="max-h-[calc(100vh-3rem)] w-full max-w-3xl overflow-y-auto border border-zinc-700 bg-zinc-900 p-5 shadow-[0_16px_48px_-12px_rgba(15,35,64,0.22)]"
+              initial={{ opacity: 0, y: 12, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.98 }}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.key === 'Escape' && setIsMilestonesOpen(false)}
+            >
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 id="generator-milestones-title" className="text-[15px] font-bold text-zinc-50">
+                    Project milestones{quotationNumber ? ` · ${quotationNumber}` : ''}
+                  </h2>
+                  {quotationName.trim() && <p className="truncate text-[12px] text-zinc-400">{quotationName}</p>}
+                </div>
+                <button
+                  type="button"
+                  autoFocus
+                  aria-label="Close"
+                  onClick={() => setIsMilestonesOpen(false)}
+                  className="p-1 text-zinc-400 transition-colors hover:text-zinc-50"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <ProjectMilestones
+                quotationId={pdfQuotationId}
+                initial={
+                  savedMilestones ?? (quotation && quotation.id === pdfQuotationId ? pickMilestones(quotation) : {})
+                }
+                canEdit={!readOnly}
+                layout="grid"
+                onSaved={setSavedMilestones}
+              />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Activity drawer — the tamper trail for this quotation. Slides in from
           the right over the form, rather than opening as a centred dialog, so
@@ -2467,7 +2605,7 @@ export default function QuotationFormModal({
                     Activity
                   </h3>
                   <p className="text-[11px] text-zinc-500 italic">
-                    {displayQuotationNumber} — every recorded change, and who made it
+                    {displayQuotationNumber} — date, what changed, and who changed it
                   </p>
                 </div>
                 <button
@@ -2509,11 +2647,65 @@ export default function QuotationFormModal({
       </AnimatePresence>
 
       <AnimatePresence>
-        {isPreviewOpen && pdfQuotationId && (
+        {isSendPrOpen && pdfQuotationId && (
+          <div
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-zinc-50/40 p-4"
+            onClick={() => !isSendingPr && setIsSendPrOpen(false)}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="send-pr-title"
+              className="w-full max-w-md border border-zinc-700 bg-zinc-900 p-6 shadow-[0_16px_48px_-12px_rgba(15,35,64,0.22)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 id="send-pr-title" className="text-[15px] font-bold text-zinc-50">Send to purchasing?</h3>
+              <dl className="mt-3 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 text-[13px]">
+                <dt className="text-zinc-500">Project</dt>
+                <dd className="truncate text-zinc-100">{quotationName.trim() || 'Untitled Quotation'}</dd>
+                <dt className="text-zinc-500">Client</dt>
+                <dd className="truncate text-zinc-100">{selectedClient?.name ?? quotation?.clientName ?? '—'}</dd>
+                <dt className="text-zinc-500">Items</dt>
+                <dd className="text-zinc-100">
+                  {(isLocked ? productRows.length : productRows.filter((r) => r.productId && r.quantity > 0).length)} line(s) · quantities, prices and the quotation PDF
+                </dd>
+              </dl>
+              {unmatchedLineCount > 0 && (
+                <p className="mt-2 text-[12px] text-orange-700">
+                  {unmatchedLineCount} line(s) not in the catalog won&rsquo;t be sent.
+                </p>
+              )}
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSendingPr}
+                  onClick={() => setIsSendPrOpen(false)}
+                  className="border border-zinc-700 bg-zinc-900 px-4 py-2 text-[12px] font-bold uppercase tracking-wide text-zinc-200 transition-colors hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingPr}
+                  onClick={() => void handleSendToPurchase()}
+                  className="border border-orange-500 bg-orange-500 px-4 py-2 text-[12px] font-bold uppercase tracking-wide text-white transition-colors hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {isSendingPr ? 'Sending…' : 'Send'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {previewMode && pdfQuotationId && (
           <QuotationPreviewModal
             quotationId={pdfQuotationId}
             quotationNumber={displayQuotationNumber}
-            onClose={() => setIsPreviewOpen(false)}
+            onClose={() => setPreviewMode(null)}
+            emphasizeDownload={previewMode === 'download'}
+            onEmail={() => void handleOpenSendDialog()}
+            // The recipient picker stacks on top; Escape should close it first.
+            closeOnEscape={!sendDialogCandidates}
             onSubmitForApproval={() => void handleSubmitForApproval()}
             // Only sales submits; a locked (finished) quotation has nothing to send.
             canSubmitForApproval={!isLocked}

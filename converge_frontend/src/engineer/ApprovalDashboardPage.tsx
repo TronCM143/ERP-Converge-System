@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { columnFor } from '../sales/crm/pipeline';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../shared/api';
 import QuotationPreviewModal from '../sales/quotation/QuotationPreviewModal';
+import PurchaseApprovalsPanel from './PurchaseApprovalsPanel';
 
 /* Quotation approval dashboard — the engineer's whole app.
 
@@ -31,6 +34,13 @@ interface ApprovalRow {
   previousAmount: number | null;
   previousRejectionReason: string | null;
   submissionCount: number;
+  /** Marked urgent by sales when endorsing. */
+  isPriority?: boolean;
+  /** "Endorse" = endorsement request: approving moves the client to Endorsed.
+      "Move" = a CRM card move held for approval: approving makes the move. */
+  purpose?: string | null;
+  /** Purpose "Move": the stage the card goes to (ClientStage name). */
+  targetStage?: string | null;
 }
 
 interface HistoryRow {
@@ -95,6 +105,23 @@ function waitPriority(submittedAt: string): { label: string; className: string }
 }
 
 export default function ApprovalDashboardPage() {
+  /* Two queues on one screen: quotations (sales) and purchase orders
+     (purchasing). ?kind=purchase opens the second — the link the purchase
+     approval notifications carry. */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const kind: 'quotations' | 'purchase' = searchParams.get('kind') === 'purchase' ? 'purchase' : 'quotations';
+  const setKind = (k: 'quotations' | 'purchase') => setSearchParams(k === 'purchase' ? { kind: 'purchase' } : {}, { replace: true });
+  const [prPending, setPrPending] = useState<number | null>(null);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await apiFetch('/api/purchase-approvals?status=pending');
+        if (res.ok) setPrPending((await res.json()).length);
+      } catch {
+        /* badge just stays blank */
+      }
+    })();
+  }, []);
   const [tab, setTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [rows, setRows] = useState<ApprovalRow[]>([]);
   const [stats, setStats] = useState<ApprovalStats | null>(null);
@@ -236,9 +263,46 @@ export default function ApprovalDashboardPage() {
     { label: 'Last 7 days', value: stats ? String(stats.recentlySubmitted) : '—', sub: 'submitted' }
   ];
 
+  const kindSwitch = (
+    <nav className="mb-4 flex items-end gap-6 border-b border-zinc-800" aria-label="Approval queues">
+      {(
+        [
+          ['quotations', 'Quotations', stats?.pendingCount ?? null],
+          ['purchase', 'Purchase orders', prPending]
+        ] as const
+      ).map(([k, label, count]) => (
+        <button
+          key={k}
+          type="button"
+          onClick={() => setKind(k)}
+          aria-current={kind === k ? 'page' : undefined}
+          className={`-mb-px border-b-2 px-0.5 pb-2 text-[12px] font-bold uppercase tracking-[0.1em] transition-colors ${
+            kind === k ? 'border-orange-500 text-zinc-50' : 'border-transparent text-zinc-400 hover:text-zinc-50'
+          }`}
+        >
+          {label}
+          {count != null && count > 0 && <span className="ml-1.5 tabular-nums text-orange-600">{count}</span>}
+        </button>
+      ))}
+    </nav>
+  );
+
+  if (kind === 'purchase') {
+    return (
+      <div className="min-h-screen bg-zinc-950">
+        <div className="px-6 py-5">
+          {kindSwitch}
+          <h1 className="mb-3 text-[20px] font-bold leading-tight text-zinc-50">Purchase Order Approvals</h1>
+          <PurchaseApprovalsPanel onCountChange={setPrPending} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-zinc-950">
       <div className="px-6 py-5">
+        {kindSwitch}
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
           <div>
             <h1 className="text-[20px] font-bold leading-tight text-zinc-50">Quotation Approvals</h1>
@@ -248,21 +312,25 @@ export default function ApprovalDashboardPage() {
                 : 'Loading threshold…'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void openSla()}
-            className="border border-zinc-700 px-3 py-1.5 text-[12px] text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-          >
-            Turnaround
-          </button>
-          <button
-            type="button"
-            onClick={() => void load(tab)}
-            disabled={isLoading}
-            className="inline-flex items-center gap-1.5 border border-zinc-700 px-3 py-1.5 text-[12px] text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
-          </button>
+          {/* One group, so justify-between keeps both buttons on the right
+              instead of floating Turnaround in the middle of the row. */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void openSla()}
+              className="border border-zinc-700 px-3 py-1.5 text-[12px] text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
+            >
+              Turnaround
+            </button>
+            <button
+              type="button"
+              onClick={() => void load(tab)}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 border border-zinc-700 px-3 py-1.5 text-[12px] text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+          </div>
         </div>
 
         {/* Headline counts */}
@@ -344,6 +412,29 @@ export default function ApprovalDashboardPage() {
                       )}
                     <div className="min-w-0">
                       <p className="truncate text-[14px] font-bold text-zinc-50">
+                        {/* Flagged by sales in the Endorsed dialog; the API also
+                            sorts these first among pending requests. */}
+                        {row.isPriority && row.status === 'Pending' && (
+                          <span className="mr-2 inline-block bg-rose-600 px-1.5 py-0.5 align-[2px] text-[9px] font-bold uppercase tracking-wide text-white">
+                            Priority
+                          </span>
+                        )}
+                        {row.purpose === 'Move' && (
+                          <span
+                            className="mr-2 inline-block bg-blue-600 px-1.5 py-0.5 align-[2px] text-[9px] font-bold uppercase tracking-wide text-white"
+                            title="Approving moves the card on the CRM board"
+                          >
+                            Move to {columnFor(row.targetStage ?? '')?.label ?? row.targetStage}
+                          </span>
+                        )}
+                        {row.purpose === 'Endorse' && (
+                          <span
+                            className="mr-2 inline-block bg-blue-600 px-1.5 py-0.5 align-[2px] text-[9px] font-bold uppercase tracking-wide text-white"
+                            title="Approving moves the project to Endorsed"
+                          >
+                            Endorsement
+                          </span>
+                        )}
                         {row.quotationNumber}
                         <span className="ml-2 text-[12px] font-normal text-zinc-400">{row.quotationName}</span>
                       </p>

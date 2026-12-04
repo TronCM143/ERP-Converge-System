@@ -10,9 +10,18 @@ export interface ClientFormValues {
   contactNumber: string;
   email: string;
   notes: string;
-  // yyyy-MM-dd for the date input, or '' for none. Converted to/from the API's
-  // ISO timestamp at the modal boundary.
-  followUpDate: string;
+  siteSurveyEndorsedAt: string;
+  siteSurveyCompletedAt: string;
+  engineeringDesignEndorsedAt: string;
+  engineeringDesignCompletedAt: string;
+  rfqBomEndorsedAt: string;
+  rfqBomCompletedAt: string;
+  quoteEndorsedAt: string;
+  quoteSubmittedAt: string;
+  negoReviewStartedAt: string;
+  negoReviewCompletedAt: string;
+  firstFollowUpAt: string;
+  lastFollowUpAt: string;
 }
 
 export const emptyClientFormValues = (): ClientFormValues => ({
@@ -22,24 +31,32 @@ export const emptyClientFormValues = (): ClientFormValues => ({
   contactNumber: '',
   email: '',
   notes: '',
-  followUpDate: ''
+  siteSurveyEndorsedAt: '',
+  siteSurveyCompletedAt: '',
+  engineeringDesignEndorsedAt: '',
+  engineeringDesignCompletedAt: '',
+  rfqBomEndorsedAt: '',
+  rfqBomCompletedAt: '',
+  quoteEndorsedAt: '',
+  quoteSubmittedAt: '',
+  negoReviewStartedAt: '',
+  negoReviewCompletedAt: '',
+  firstFollowUpAt: '',
+  lastFollowUpAt: ''
 });
 
 /* Shared by the New Client dialog and the edit form on a client's profile.
 
-   showFollowUp is false for creation: a follow-up date is something you set once
-   you are working the deal, not a question to answer before the client exists.
-   It stays on the profile form, which is the only place it can now be set — the
-   value itself is untouched either way, so hiding the input never clears a date
-   already on the record (same treatment contactPerson gets above). */
+   The single "Follow-up" date box that used to live here is gone. The API never
+   stored it — every date typed into it was silently dropped — and it is
+   replaced by real follow-up tasks on the client's profile (FollowUpsPanel),
+   which are saved, remind sales on the day, and feed the follow-up milestones. */
 export default function ClientFormFields({
   values,
-  onChange,
-  showFollowUp = true
+  onChange
 }: {
   values: ClientFormValues;
   onChange: (values: ClientFormValues) => void;
-  showFollowUp?: boolean;
 }) {
   const set = (key: keyof ClientFormValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onChange({ ...values, [key]: e.target.value });
@@ -60,19 +77,6 @@ export default function ClientFormFields({
           className={fieldClass}
         />
         <input type="text" value={values.email} onChange={set('email')} placeholder="Email address" className={fieldClass} />
-        {/* Labelled, unlike the rest: an empty date input shows only "mm/dd/yyyy"
-            chrome, so a placeholder-style hint has nowhere to live. */}
-        {showFollowUp && (
-          <label className="flex items-center gap-3 px-3 py-2">
-            <span className="text-[13px] text-zinc-500 shrink-0">Follow-up</span>
-            <input
-              type="date"
-              value={values.followUpDate}
-              onChange={set('followUpDate')}
-              className="flex-1 bg-transparent text-zinc-50 text-[14px] focus:outline-none"
-            />
-          </label>
-        )}
       </div>
 
       <textarea

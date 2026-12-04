@@ -37,6 +37,12 @@ export default defineConfig({
         changeOrigin: true,
         secure: false
       },
+      // Purchase-request attachments (incl. the quotation PDF sent by sales).
+      '/documents': {
+        target: 'http://localhost:5090',
+        changeOrigin: true,
+        secure: false
+      },
       '/hubs': {
         target: 'http://localhost:5090',
         changeOrigin: true,

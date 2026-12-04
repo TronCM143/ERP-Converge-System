@@ -442,7 +442,9 @@ export default function ProductsPage() {
     'px-2.5 py-1.5 bg-zinc-900/60 border border-zinc-700 rounded text-zinc-300 text-xs focus:border-zinc-300 focus:outline-none';
 
   return (
-    <div className="h-[calc(100vh-65px)] app-surface overflow-hidden">
+    // Same frame as the purchasing pages: fills exactly what the 36px header
+    // leaves, with 2.5vh of padding so the side rails start below the logo.
+    <div className="h-[calc(100vh-36px)] app-surface overflow-hidden pt-[2.5vh]">
       <div className="h-full grid" style={{ gridTemplateColumns: '3fr 6fr 3fr' }}>
         {/* Left: product list (3). Blue accent — a brand-blue top rule and a
             pale blue wash — so the two rails frame the white catalogue in the

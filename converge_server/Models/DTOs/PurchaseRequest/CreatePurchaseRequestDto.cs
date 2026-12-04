@@ -14,6 +14,9 @@ namespace converge_server.Models.DTOs.PurchaseRequest
 
         public string? Remarks { get; set; }
 
+        [MaxLength(200)]
+        public string? ProjectName { get; set; }
+
         [Required]
         public List<CreatePurchaseRequestItemDto> Products { get; set; } = new List<CreatePurchaseRequestItemDto>();
     }

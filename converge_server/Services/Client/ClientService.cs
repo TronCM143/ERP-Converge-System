@@ -16,6 +16,7 @@ namespace converge_server.Services.Clients
         private readonly INotificationDispatchService _dispatchService;
         private readonly ICacheService _cache;
         private readonly IWonDealSheetService _wonDealSheetService;
+        private readonly ISalesOrderService _salesOrderService;
 
         public ClientService(
             AppDbContext context,
@@ -23,7 +24,8 @@ namespace converge_server.Services.Clients
             INotificationDispatchService dispatchService,
             ICacheService cache,
             IWonDealSheetService wonDealSheetService,
-            IQuoteApprovalService approvalService)
+            IQuoteApprovalService approvalService,
+            ISalesOrderService salesOrderService)
         {
             _context = context;
             _auditService = auditService;
@@ -31,6 +33,7 @@ namespace converge_server.Services.Clients
             _cache = cache;
             _wonDealSheetService = wonDealSheetService;
             _approvalService = approvalService;
+            _salesOrderService = salesOrderService;
         }
 
         public async Task<List<ClientResponseDto>> GetClientsAsync()
@@ -54,7 +57,28 @@ namespace converge_server.Services.Clients
                     Email = c.Email,
                     Notes = c.Notes,
                     Stage = c.Stage.ToString(),
+                    StageEnteredAt = c.StageEnteredAt,
+                    SiteSurveyEndorsedAt = c.SiteSurveyEndorsedAt,
+                    SiteSurveyCompletedAt = c.SiteSurveyCompletedAt,
+                    EngineeringDesignEndorsedAt = c.EngineeringDesignEndorsedAt,
+                    EngineeringDesignCompletedAt = c.EngineeringDesignCompletedAt,
+                    RfqBomEndorsedAt = c.RfqBomEndorsedAt,
+                    RfqBomCompletedAt = c.RfqBomCompletedAt,
+                    QuoteEndorsedAt = c.QuoteEndorsedAt,
+                    QuoteSubmittedAt = c.QuoteSubmittedAt,
+                    NegoReviewStartedAt = c.NegoReviewStartedAt,
+                    NegoReviewCompletedAt = c.NegoReviewCompletedAt,
+                    FirstFollowUpAt = c.FirstFollowUpAt,
+                    LastFollowUpAt = c.LastFollowUpAt,
+                    WonAt = c.WonAt,
+                    LostAt = c.LostAt,
                     AccentColor = c.AccentColor,
+                    // Soonest open follow-up, for the card's due/overdue chip.
+                    NextFollowUpAt = c.FollowUpTasks
+                        .Where(t => !t.IsDone)
+                        .OrderBy(t => t.DueAt)
+                        .Select(t => (DateTime?)t.DueAt)
+                        .FirstOrDefault(),
                     QuotationCount = c.Quotations.Count,
                     TotalSales = c.Quotations.Where(q => q.Status == QuotationStatus.Approved).Sum(q => (decimal?)q.GrandTotal) ?? 0,
                     // Newest quotation regardless of status — this is what the
@@ -75,17 +99,44 @@ namespace converge_server.Services.Clients
                         .Select(q => q.QuotationName)
                         .FirstOrDefault(),
                     LastUpdated = c.Quotations.Any() ? c.Quotations.Max(q => q.UpdatedAt) : c.CreatedAt,
+                    // Entries older than the row itself are skipped: ids were
+                    // reused after a DB reset, so an old id's history isn't this one's.
+                    LastActivityAt = _context.AuditLogs
+                        .Where(a =>
+                            (a.EntityType == "Client" && a.EntityId == c.Id.ToString() && a.ChangedAt >= c.CreatedAt) ||
+                            (a.EntityType == "Quotation" && c.Quotations.Any(q => q.Id.ToString() == a.EntityId && a.ChangedAt >= q.CreatedAt)))
+                        .Max(a => (DateTime?)a.ChangedAt) ?? c.CreatedAt,
+                    SrNo = c.Quotations
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => q.ServiceRequestNumber)
+                        .FirstOrDefault(),
+                    CurrentQuotationNumber = c.Quotations
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => q.QuotationNumber)
+                        .FirstOrDefault(),
+                    SalesOwner = _context.AuditLogs
+                        .Where(a => a.EntityType == "Quotation" && a.Action == "Created" && a.ChangedBy != "system"
+                            && c.Quotations.Any(q => q.Id.ToString() == a.EntityId && a.ChangedAt >= q.CreatedAt))
+                        .OrderBy(a => a.ChangedAt)
+                        .Select(a => a.ChangedBy)
+                        .FirstOrDefault(),
+                    CurrentProjectId = c.Quotations
+                        .Where(q => q.Status == QuotationStatus.Draft || q.Status == QuotationStatus.Sent)
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => (int?)q.Id)
+                        .FirstOrDefault(),
                     CreatedAt = c.CreatedAt
                 })
                 .ToListAsync();
 
+            await ApplyCurrentProjectMilestonesAsync(clients);
             await _cache.SetAsync(CacheKeys.Clients, clients, TimeSpan.FromMinutes(2));
             return clients;
         }
 
         public async Task<ClientResponseDto?> GetClientAsync(int clientId)
         {
-            return await _context.Clients
+            var client = await _context.Clients
                 .Where(c => c.Id == clientId)
                 .Select(c => new ClientResponseDto
                 {
@@ -97,7 +148,28 @@ namespace converge_server.Services.Clients
                     Email = c.Email,
                     Notes = c.Notes,
                     Stage = c.Stage.ToString(),
+                    StageEnteredAt = c.StageEnteredAt,
+                    SiteSurveyEndorsedAt = c.SiteSurveyEndorsedAt,
+                    SiteSurveyCompletedAt = c.SiteSurveyCompletedAt,
+                    EngineeringDesignEndorsedAt = c.EngineeringDesignEndorsedAt,
+                    EngineeringDesignCompletedAt = c.EngineeringDesignCompletedAt,
+                    RfqBomEndorsedAt = c.RfqBomEndorsedAt,
+                    RfqBomCompletedAt = c.RfqBomCompletedAt,
+                    QuoteEndorsedAt = c.QuoteEndorsedAt,
+                    QuoteSubmittedAt = c.QuoteSubmittedAt,
+                    NegoReviewStartedAt = c.NegoReviewStartedAt,
+                    NegoReviewCompletedAt = c.NegoReviewCompletedAt,
+                    FirstFollowUpAt = c.FirstFollowUpAt,
+                    LastFollowUpAt = c.LastFollowUpAt,
+                    WonAt = c.WonAt,
+                    LostAt = c.LostAt,
                     AccentColor = c.AccentColor,
+                    // Soonest open follow-up, for the card's due/overdue chip.
+                    NextFollowUpAt = c.FollowUpTasks
+                        .Where(t => !t.IsDone)
+                        .OrderBy(t => t.DueAt)
+                        .Select(t => (DateTime?)t.DueAt)
+                        .FirstOrDefault(),
                     QuotationCount = c.Quotations.Count,
                     TotalSales = c.Quotations.Where(q => q.Status == QuotationStatus.Approved).Sum(q => (decimal?)q.GrandTotal) ?? 0,
                     // Newest quotation regardless of status — this is what the
@@ -118,9 +190,69 @@ namespace converge_server.Services.Clients
                         .Select(q => q.QuotationName)
                         .FirstOrDefault(),
                     LastUpdated = c.Quotations.Any() ? c.Quotations.Max(q => q.UpdatedAt) : c.CreatedAt,
+                    // Entries older than the row itself are skipped: ids were
+                    // reused after a DB reset, so an old id's history isn't this one's.
+                    LastActivityAt = _context.AuditLogs
+                        .Where(a =>
+                            (a.EntityType == "Client" && a.EntityId == c.Id.ToString() && a.ChangedAt >= c.CreatedAt) ||
+                            (a.EntityType == "Quotation" && c.Quotations.Any(q => q.Id.ToString() == a.EntityId && a.ChangedAt >= q.CreatedAt)))
+                        .Max(a => (DateTime?)a.ChangedAt) ?? c.CreatedAt,
+                    SrNo = c.Quotations
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => q.ServiceRequestNumber)
+                        .FirstOrDefault(),
+                    CurrentQuotationNumber = c.Quotations
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => q.QuotationNumber)
+                        .FirstOrDefault(),
+                    SalesOwner = _context.AuditLogs
+                        .Where(a => a.EntityType == "Quotation" && a.Action == "Created" && a.ChangedBy != "system"
+                            && c.Quotations.Any(q => q.Id.ToString() == a.EntityId && a.ChangedAt >= q.CreatedAt))
+                        .OrderBy(a => a.ChangedAt)
+                        .Select(a => a.ChangedBy)
+                        .FirstOrDefault(),
+                    CurrentProjectId = c.Quotations
+                        .Where(q => q.Status == QuotationStatus.Draft || q.Status == QuotationStatus.Sent)
+                        .OrderByDescending(q => q.CreatedAt)
+                        .Select(q => (int?)q.Id)
+                        .FirstOrDefault(),
                     CreatedAt = c.CreatedAt
                 })
                 .FirstOrDefaultAsync();
+
+            if (client != null) await ApplyCurrentProjectMilestonesAsync(new List<ClientResponseDto> { client });
+            return client;
+        }
+
+        /* Milestones are per project: replace each DTO's (client-held) dates
+           with its current project's, in one query for the whole list. */
+        private async Task ApplyCurrentProjectMilestonesAsync(List<ClientResponseDto> dtos)
+        {
+            var ids = dtos.Where(d => d.CurrentProjectId != null).Select(d => d.CurrentProjectId!.Value).ToList();
+            if (ids.Count == 0) return;
+            var projects = await _context.Quotations
+                .AsNoTracking()
+                .Where(q => ids.Contains(q.Id))
+                .ToDictionaryAsync(q => q.Id);
+            foreach (var dto in dtos)
+            {
+                if (dto.CurrentProjectId is int id && projects.TryGetValue(id, out var q))
+                {
+                    PipelineMilestones.Assign(q, dto);
+                    dto.CurrentProjectNumber = q.QuotationNumber;
+                }
+            }
+        }
+
+        // Where a client's milestone dates are written: its current project, or
+        // the client itself while it has no open quotation.
+        private async Task<IPipelineMilestones> MilestoneTargetAsync(Client client)
+        {
+            var project = await _context.Quotations
+                .Where(q => q.ClientId == client.Id && (q.Status == QuotationStatus.Draft || q.Status == QuotationStatus.Sent))
+                .OrderByDescending(q => q.CreatedAt)
+                .FirstOrDefaultAsync();
+            return (IPipelineMilestones?)project ?? client;
         }
 
         public async Task<ClientResponseDto> CreateClientAsync(CreateClientDto dto)
@@ -136,7 +268,20 @@ namespace converge_server.Services.Clients
                 ContactPerson = dto.ContactPerson,
                 Email = dto.Email,
                 Notes = dto.Notes,
+                SiteSurveyEndorsedAt = dto.SiteSurveyEndorsedAt,
+                SiteSurveyCompletedAt = dto.SiteSurveyCompletedAt,
+                EngineeringDesignEndorsedAt = dto.EngineeringDesignEndorsedAt,
+                EngineeringDesignCompletedAt = dto.EngineeringDesignCompletedAt,
+                RfqBomEndorsedAt = dto.RfqBomEndorsedAt,
+                RfqBomCompletedAt = dto.RfqBomCompletedAt,
+                QuoteEndorsedAt = dto.QuoteEndorsedAt,
+                QuoteSubmittedAt = dto.QuoteSubmittedAt,
+                NegoReviewStartedAt = dto.NegoReviewStartedAt,
+                NegoReviewCompletedAt = dto.NegoReviewCompletedAt,
+                FirstFollowUpAt = dto.FirstFollowUpAt,
+                LastFollowUpAt = dto.LastFollowUpAt,
                 Stage = ClientStage.Leads,
+                StageEnteredAt = DateTime.UtcNow,
                 SortOrder = maxSortOrder + 1,
                 CreatedAt = DateTime.UtcNow
             };
@@ -164,6 +309,10 @@ namespace converge_server.Services.Clients
             client.ContactPerson = dto.ContactPerson;
             client.Email = dto.Email;
             client.Notes = dto.Notes;
+            /* Contact details only. Milestone dates are per project (edited in the
+               project's milestones dialog, stamped by board moves) and follow-up
+               dates come from follow-up tasks — the client form no longer carries
+               either, so it must not overwrite them. */
 
             await _context.SaveChangesAsync();
             await _cache.RemoveAsync(CacheKeys.Clients);
@@ -219,7 +368,11 @@ namespace converge_server.Services.Clients
                 if (result.EnteredWon)
                 {
                     var approved = await ApproveWonQuotationAsync(client, "system");
-                    if (approved != null) await _context.SaveChangesAsync();
+                    if (approved != null)
+                    {
+                        await _context.SaveChangesAsync();
+                        await _salesOrderService.TryCreateForWonQuotationAsync(approved.Id, "system");
+                    }
 
                     wonSheetSaved = await HandleWonAsync(client);
                 }
@@ -235,6 +388,138 @@ namespace converge_server.Services.Clients
             }
 
             return (await GetClientAsync(clientId), wonSheetSaved);
+        }
+
+        // Milestone dates the board may stamp, with the wording used in history.
+        public static readonly IReadOnlyDictionary<string, string> MilestoneLabels =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [nameof(Client.SiteSurveyCompletedAt)] = "Site survey completed",
+                [nameof(Client.SiteSurveyEndorsedAt)] = "Site survey endorsed",
+                [nameof(Client.EngineeringDesignEndorsedAt)] = "Eng'g design endorsed",
+                [nameof(Client.EngineeringDesignCompletedAt)] = "Eng'g design completed",
+                [nameof(Client.RfqBomEndorsedAt)] = "RFQ / BOM endorsed",
+                [nameof(Client.RfqBomCompletedAt)] = "RFQ / BOM completed",
+                [nameof(Client.QuoteEndorsedAt)] = "Quote endorsed",
+                [nameof(Client.QuoteSubmittedAt)] = "Quote submitted",
+                [nameof(Client.NegoReviewStartedAt)] = "Nego / review started",
+                [nameof(Client.NegoReviewCompletedAt)] = "Nego / review completed"
+            };
+
+        // Board column names for messages ("moved to RFQ / Quote"). Retired
+        // stages read as the column that shows them (see pipeline.ts boardStage).
+        public static string StageLabel(ClientStage stage) => stage switch
+        {
+            ClientStage.SiteSurvey => "Site Survey",
+            ClientStage.EngineeringDesign => "Eng'g Design",
+            ClientStage.Quote => "RFQ / Quote",
+            ClientStage.NegoReview or ClientStage.Proposal or ClientStage.Pending => "Nego / Review",
+            ClientStage.Followup => "Follow-up",
+            ClientStage.Completed => "Started",
+            ClientStage.Cancelled => "Lost",
+            _ => stage.ToString()
+        };
+
+        /* A drop into a sub-column of an expanded group. Backward moves are
+           allowed: a card sits in the furthest sub-column it has a date for, so
+           moving it back means clearing the group's later dates (the board sends
+           which). Then the target sub-column's own date is recorded if empty. */
+        public async Task ApplyMilestoneMoveAsync(int clientId, string? stamp, IReadOnlyCollection<string>? clear, string actorUsername)
+        {
+            if (clear != null && clear.Count > 0)
+            {
+                await ClearMilestonesAsync(clientId, clear, actorUsername);
+            }
+            if (!string.IsNullOrWhiteSpace(stamp))
+            {
+                await StampMilestoneAsync(clientId, stamp, actorUsername);
+            }
+        }
+
+        private async Task ClearMilestonesAsync(int clientId, IEnumerable<string> milestones, string actorUsername)
+        {
+            var keys = milestones
+                .Select(m => MilestoneLabels.Keys.FirstOrDefault(k => string.Equals(k, m, StringComparison.OrdinalIgnoreCase)))
+                .Where(k => k != null)
+                .Select(k => k!)
+                .Distinct()
+                .ToList();
+            if (keys.Count == 0) return;
+            var client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == clientId);
+            if (client == null) return;
+
+            // Same place the dates are read from and stamped: the current project.
+            var target = await MilestoneTargetAsync(client);
+            var cleared = new List<string>();
+            foreach (var key in keys)
+            {
+                var prop = typeof(IPipelineMilestones).GetProperty(key)!;
+                if (prop.GetValue(target) == null) continue;
+                prop.SetValue(target, null);
+                cleared.Add(MilestoneLabels[key]);
+            }
+            if (cleared.Count == 0) return;
+
+            await _context.SaveChangesAsync();
+            await _cache.RemoveAsync(CacheKeys.Clients);
+            var project = target as Quotation;
+            await _auditService.LogAsync("Client", clientId.ToString(), "MilestonesCleared", actorUsername, null, null,
+                $"Moved back on the board — cleared {string.Join(", ", cleared)}{(project != null ? $" ({project.QuotationNumber})" : "")}");
+        }
+
+        /* Makes a board move that sales sent for approval instead of making it
+           (approval purpose "Move"). Runs the same path as a drag — stage
+           change, audit, Won / Lost side effects — with the card landing at the
+           bottom of its new column. The approval IS the sign-off, so the
+           Nego / Review gate is not asked again. */
+        public async Task<bool> ApplyApprovedMoveAsync(int clientId, ClientStage stage, string? milestone, IReadOnlyCollection<string>? clear, string actorUsername)
+        {
+            var current = await _context.Clients
+                .AsNoTracking()
+                .Where(c => c.Id == clientId)
+                .Select(c => (ClientStage?)c.Stage)
+                .FirstOrDefaultAsync();
+            if (current == null) return false;
+
+            if (current != stage)
+            {
+                var order = await _context.Clients
+                    .Where(c => c.Stage == stage && c.Id != clientId)
+                    .OrderBy(c => c.SortOrder)
+                    .Select(c => c.Id)
+                    .ToListAsync();
+                order.Add(clientId);
+                var (ok, _, _, _) = await ReorderClientsAsync(stage, order, actorUsername, null, null, skipApproval: true);
+                if (!ok) return false;
+            }
+
+            await ApplyMilestoneMoveAsync(clientId, milestone, clear, actorUsername);
+            return true;
+        }
+
+        /* Records one milestone date as "now", only if it is still empty — an
+           existing date is history and is never overwritten from the board. */
+        public async Task<bool> StampMilestoneAsync(int clientId, string milestone, string actorUsername)
+        {
+            var key = MilestoneLabels.Keys.FirstOrDefault(k => string.Equals(k, milestone, StringComparison.OrdinalIgnoreCase));
+            if (key == null) return false;
+            var client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == clientId);
+            if (client == null) return false;
+
+            // Recorded on the client's current project (newest open quotation),
+            // or held on the client until its first quotation exists.
+            var target = await MilestoneTargetAsync(client);
+            var prop = typeof(IPipelineMilestones).GetProperty(key)!;
+            if (prop.GetValue(target) != null) return false;
+
+            var now = DateTime.UtcNow;
+            prop.SetValue(target, now);
+            await _context.SaveChangesAsync();
+            await _cache.RemoveAsync(CacheKeys.Clients);
+            var project = target as Quotation;
+            await _auditService.LogAsync("Client", clientId.ToString(), "MilestoneSet", actorUsername, null, now.ToString("o"),
+                $"{MilestoneLabels[key]}{(project != null ? $" ({project.QuotationNumber})" : "")} — {now.AddHours(8):MMM d, yyyy}");
+            return true;
         }
 
         public async Task<(bool Success, bool WonSheetSaved, string? DecidedQuotationNumber, decimal? DecidedAmount)> ReorderClientsAsync(ClientStage stage, List<int> orderedClientIds, string actorUsername, List<string>? wonNotifyEmails = null, string? lossReason = null, bool skipApproval = false)
@@ -283,7 +568,12 @@ namespace converge_server.Services.Clients
                     // Book the deal BEFORE the sheet/email so the row logged to
                     // the spreadsheet reflects an approved quotation.
                     decided = await ApproveWonQuotationAsync(movedClient, actorUsername);
-                    if (decided != null) await _context.SaveChangesAsync();
+                    if (decided != null)
+                    {
+                        await _context.SaveChangesAsync();
+                        // The won quote becomes a confirmed order; never blocks the move.
+                        await _salesOrderService.TryCreateForWonQuotationAsync(decided.Id, actorUsername);
+                    }
 
                     wonSheetSaved = await HandleWonAsync(movedClient, wonNotifyEmails);
                 }
@@ -348,7 +638,8 @@ namespace converge_server.Services.Clients
                PATCH stage endpoint, and anything added later. The spec requires
                that an API call cannot bypass approval, and a check in one
                controller action would not deliver that. */
-            if (newStage == ClientStage.Proposal && trackedClient.Stage != ClientStage.Proposal)
+            if ((newStage == ClientStage.Proposal || newStage == ClientStage.NegoReview)
+                && trackedClient.Stage != newStage)
             {
                 var gate = await _approvalService.EvaluateClientAsync(trackedClient.Id);
                 if (!gate.Allowed)
@@ -372,6 +663,34 @@ namespace converge_server.Services.Clients
 
             var oldStage = trackedClient.Stage;
             trackedClient.Stage = newStage;
+            trackedClient.StageEnteredAt = DateTime.UtcNow;
+
+            /* Moving a card into a column records that column's first milestone
+               on the client's current project (only if it is still empty), so the
+               project's dates follow the board. Site Survey's entry step has no
+               date of its own; Started / Follow-up / Won / Lost are client-level. */
+            var entryMilestone = newStage switch
+            {
+                ClientStage.EngineeringDesign => nameof(IPipelineMilestones.EngineeringDesignEndorsedAt),
+                ClientStage.Quote => nameof(IPipelineMilestones.RfqBomEndorsedAt),
+                ClientStage.Endorsed => nameof(IPipelineMilestones.QuoteEndorsedAt),
+                ClientStage.NegoReview or ClientStage.Proposal or ClientStage.Pending => nameof(IPipelineMilestones.NegoReviewStartedAt),
+                _ => null
+            };
+            if (entryMilestone != null)
+            {
+                var target = await MilestoneTargetAsync(trackedClient);
+                var prop = typeof(IPipelineMilestones).GetProperty(entryMilestone)!;
+                if (prop.GetValue(target) == null) prop.SetValue(target, DateTime.UtcNow);
+            }
+            if (newStage == ClientStage.Won && trackedClient.WonAt == null)
+            {
+                trackedClient.WonAt = DateTime.UtcNow;
+            }
+            else if (newStage == ClientStage.Lost && trackedClient.LostAt == null)
+            {
+                trackedClient.LostAt = DateTime.UtcNow;
+            }
             var enteredWon = oldStage != ClientStage.Won && newStage == ClientStage.Won;
             var enteredLost = oldStage != ClientStage.Lost && newStage == ClientStage.Lost;
 

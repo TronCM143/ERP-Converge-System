@@ -112,23 +112,33 @@ namespace converge_server.Services.PurchaseRequests
 
         private static string Esc(string? value) => WebUtility.HtmlEncode(value ?? string.Empty);
 
+        private static string Money(decimal amount) =>
+          amount == 0m ? "—" : amount.ToString("N2", System.Globalization.CultureInfo.GetCultureInfo("en-PH"));
+
         private static string BuildHtml(Models.Entities.PurchaseRequest pr, string logoDataUri)
         {
             var itemsHtml = new StringBuilder();
             var rowIndex = 0;
             var items = pr.BillOfMaterial?.Items ?? new System.Collections.Generic.List<Models.Entities.BillOfMaterialItem>();
+            var subtotal = items.Sum(item => item.UnitPrice.GetValueOrDefault() * item.RequiredQuantity);
+            var discount = items.Sum(item => item.DiscountAmount);
+            var vat = items.Sum(item => item.UnitPrice.GetValueOrDefault() * item.RequiredQuantity * item.TaxPercent / 100m);
+            var total = subtotal - discount + vat;
 
             foreach (var item in items)
             {
                 var rowBg = rowIndex % 2 == 0 ? "#f7f8fa" : "#fff";
+                var gross = item.UnitPrice.GetValueOrDefault() * item.RequiredQuantity;
+                var lineSubtotal = gross - item.DiscountAmount;
+                var lineVat = gross * item.TaxPercent / 100m;
                 itemsHtml.Append($@"
                 <tr style=""background:{rowBg}"">
                   <td style=""padding:10px 8px 10px 0;vertical-align:top"">{Esc(FormatItemName(item.ItemName))}</td>
                   <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{item.RequiredQuantity} {Esc(item.Unit)}</td>
-                  <td style=""padding:10px 0 10px 8px;vertical-align:top;color:#555;font-size:11.5px"">{Esc(item.Remarks)}</td>
-                  <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{(item.OrderDate.HasValue ? item.OrderDate.Value.ToString("MM/dd/yyyy") : "—")}</td>
-                  <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{(item.DeliveryDate.HasValue ? item.DeliveryDate.Value.ToString("MM/dd/yyyy") : "—")}</td>
-                  <td style=""padding:10px 0 10px 8px;text-align:right;vertical-align:top;white-space:nowrap"">{Esc(item.Status)}</td>
+                  <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{Money(gross)}</td>
+                  <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{Money(item.DiscountAmount)}</td>
+                  <td style=""padding:10px 0;text-align:right;vertical-align:top;white-space:nowrap"">{Money(lineVat)}</td>
+                  <td style=""padding:10px 0 10px 8px;text-align:right;vertical-align:top;white-space:nowrap"">{Money(lineSubtotal)}</td>
                 </tr>");
                 rowIndex++;
             }
@@ -189,18 +199,27 @@ namespace converge_server.Services.PurchaseRequests
       <table style=""width:100%;border-collapse:collapse;font-size:13px;"">
         <thead>
           <tr style=""text-align:left;color:#333;"">
-            <th style=""padding:8px 0;font-weight:700;width:34%;"">Item</th>
-            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Qty</th>
-            <th style=""padding:8px 0 8px 8px;font-weight:700;"">Note</th>
-            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Order Date</th>
-            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Delivery Date</th>
-            <th style=""padding:8px 0 8px 8px;font-weight:700;text-align:right;"">Status</th>
+            <th style=""padding:8px 0;font-weight:700;width:34%;"">Description</th>
+            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Qty / Unit</th>
+            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Amount</th>
+            <th style=""padding:8px 0;font-weight:700;text-align:right;"">Discount</th>
+            <th style=""padding:8px 0;font-weight:700;text-align:right;"">VAT</th>
+            <th style=""padding:8px 0 8px 8px;font-weight:700;text-align:right;"">Subtotal</th>
           </tr>
         </thead>
         <tbody>
           {itemsHtml}
         </tbody>
       </table>
+
+      <div style=""display:flex;justify-content:flex-end;margin-top:12px;"">
+        <div style=""width:280px;"">
+          <div style=""display:flex;justify-content:space-between;background:#f4f6f8;padding:10px 16px;font-size:13px;""><span style=""color:#666"">Subtotal</span><span>{Money(subtotal)}</span></div>
+          <div style=""display:flex;justify-content:space-between;background:#f4f6f8;padding:10px 16px;font-size:13px;margin-top:2px;""><span style=""color:#666"">Discount</span><span>{(discount > 0 ? "−" : "")}{Money(discount)}</span></div>
+          <div style=""display:flex;justify-content:space-between;background:#f4f6f8;padding:10px 16px;font-size:13px;margin-top:2px;""><span style=""color:#666"">VAT</span><span>{Money(vat)}</span></div>
+          <div style=""display:flex;justify-content:space-between;background:#e9eff5;padding:11px 16px;font-size:14px;font-weight:700;margin-top:4px;""><span>Total</span><span>{Money(total)}</span></div>
+        </div>
+      </div>
     </div>
 
     <div style=""background:#e9eff5;text-align:center;padding:18px 0 10px;font-size:12px;color:#444;"">

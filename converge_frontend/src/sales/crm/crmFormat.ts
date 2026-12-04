@@ -17,6 +17,8 @@ export interface CrmSummary {
   activeLeads: number;
   pendingProposals: number;
   openQuotationValue: number;
+  openDeals: number;
+  winRate: number;
 }
 
 export const peso = (n: number) =>
@@ -28,6 +30,11 @@ export const pesoExact = (n: number) =>
 
 export const shortDate = (v: string) =>
   new Date(v).toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+export const cardDate = (v: string) => {
+  const date = new Date(v);
+  return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}/${String(date.getFullYear()).slice(-2)}`;
+};
 
 /* Calendar-day distance, e.g. "today", "2 days ago". Deliberately day-grained
    rather than the minute-grained formatRelativeTime used in the activity feed:
@@ -69,12 +76,20 @@ export const opportunityValue = (c: ClientSummary) => c.currentOpportunity ?? 0;
    turns a five-column board into a rainbow and destroys scannability. */
 export const STAGE_COLORS: Record<string, string> = {
   Leads: '#168aad',
+  SiteSurvey: '#0f766e',
+  EngineeringDesign: '#0f766e',
+  Endorsed: '#0f766e',
   Quote: '#e87516',
+  Started: '#2563eb',
+  Completed: '#16a34a',
+  NegoReview: '#b45309',
   Proposal: '#2563eb',
   // Amber: waiting on someone else, neither advancing nor closed.
   Pending: '#b45309',
   Won: '#16a34a',
-  Lost: '#dc2626'
+  Lost: '#dc2626',
+  Followup: '#64748b',
+  Cancelled: '#64748b'
 };
 
 export const stageColor = (stage: string): string => STAGE_COLORS[stage] ?? '#64748b';

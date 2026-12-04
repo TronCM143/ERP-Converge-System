@@ -77,7 +77,7 @@ export default function EmailRecipientPickerDialog({
 
   return (
     <motion.div
-      className="fixed inset-0 bg-zinc-50/40 flex items-center justify-center z-50 p-4"
+      className="fixed inset-0 bg-zinc-50/40 flex items-center justify-center z-[90] p-4"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}

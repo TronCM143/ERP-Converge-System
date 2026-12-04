@@ -15,9 +15,13 @@ import {
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
-import ActivityFeed from '../../shared/ActivityFeed';
-import SalesTrendChart from './SalesTrendChart';
+import NotificationRail from './NotificationRail';
+import { FOLLOW_UPS_CHANGED } from '../followUps';
+import { useNotifications } from '../../shared/NotificationsContext';
 import SalesOverview from './SalesOverview';
+import PipelineActionStrip from './PipelineActionStrip';
+import { ALERT_COLORS, boardStage, PipelineFocus, PipelineQuote, usePipelineStats } from './usePipelineStats';
+import { MilestoneKey, milestoneApiName, PIPELINE, stageDisplay, subIndexFor } from './pipeline';
 import { CrmSummary, opportunityValue, peso } from './crmFormat';
 import { apiFetch } from '../../shared/api';
 // toast-container / toast at the bottom of this file come from here too.
@@ -29,15 +33,23 @@ import KanbanCardOverlay from './KanbanCardOverlay';
 import KanbanColumn from './KanbanColumn';
 import WonEmailDialog, { WonEmailCandidate } from './WonEmailDialog';
 import LossReasonDialog from './LossReasonDialog';
+import EndorseDialog, { Approver, EndorseChoice, EndorseQuotation } from './EndorseDialog';
+import MoveCardDialog, { MoveChoice } from './MoveCardDialog';
+import { useAuth } from '../../app/AuthContext';
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
-  PanelRightClose,
+  ChevronRight,
   PanelRightOpen,
   Plus,
   Search,
   Users
 } from 'lucide-react';
+
+// Border colour for cards matching the active strip button — the same colour as
+// that button's dot; Open pipeline (no dot) uses the brand blue.
+const FOCUS_COLORS: Record<PipelineFocus, string> = { ...ALERT_COLORS, open: '#2563eb' };
 
 interface NotificationRecipientPreference {
   type: number;
@@ -55,15 +67,22 @@ interface NotificationRecipient {
 // Matches the backend's NotificationType enum ordinal.
 const WON_APPROVAL_TYPE = 1;
 
-/* Board order, left to right. 'Pending' sits between Proposal and Won — a deal
-   that has been proposed and is waiting on the client's decision. The server
-   enum appends it as 4 (see ClientStage) because that value is stored; only
-   this list decides where the column appears.
+/* Board columns, sub-stage groups and legacy-stage mapping: see pipeline.ts.
+   Groups (Site Survey, Eng'g Design, RFQ / Quote, Nego / Review) collapse to one
+   column by default and expand into their milestone sub-columns. */
+const GROUP_STAGES = PIPELINE.filter((c) => c.subs).map((c) => c.stage);
+const EXPANDED_KEY = 'converge_crm_expanded_groups';
 
-   Note 'Lost' has no server-side member at all — the 2026-07-13 migration
-   folded it back into Quote — so a drop into that column is rejected with
-   "Unknown stage 'Lost'" and the card snaps back. Pre-existing, left alone. */
-const STAGES = ['Leads', 'Quote', 'Proposal', 'Pending', 'Won', 'Lost'] as const;
+// A column ("Quote") or an expanded group's sub-column ("Quote::2").
+const parseDropTarget = (id: string): { stage: string; subIndex: number | null } | null => {
+  const [stage, sub] = id.split('::');
+  if (!PIPELINE.some((c) => c.stage === stage)) return null;
+  return { stage, subIndex: sub === undefined ? null : Number(sub) };
+};
+
+/* Milestone dates a drop into a sub-column changes: `key` is recorded (only
+   if empty), `clear` are the group's later dates, erased by a backward move. */
+type MilestoneTarget = { clientId: number; key: MilestoneKey | null; clear: MilestoneKey[] };
 
 /* 'manual' is the board's own order — the one you get by dragging cards around,
    persisted server-side as Client.SortOrder and returned in that order by
@@ -92,7 +111,16 @@ export default function CrmDashboardPage() {
   const [clients, setClients] = useState<ClientSummary[]>(
     () => queryCache.get<ClientSummary[]>(CACHE_KEYS.clients) ?? []
   );
+  /* Every quotation, for the "Expiring quotes" card — the client list carries no
+     validity date. Same endpoint and cache as the Sales page, so switching
+     between the two tabs is instant both ways. null = not loaded yet. */
+  const [quotes, setQuotes] = useState<PipelineQuote[] | null>(
+    () => queryCache.get<PipelineQuote[]>(CACHE_KEYS.quotationsAll) ?? null
+  );
+  // Action-strip card currently highlighting deals on the board, if any.
+  const [focus, setFocus] = useState<PipelineFocus | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [clientsLoadError, setClientsLoadError] = useState<string | null>(null);
   const [isClientFormOpen, setIsClientFormOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -106,33 +134,101 @@ export default function CrmDashboardPage() {
     clientName: string;
     candidates: WonEmailCandidate[];
   } | null>(null);
+  // Pending "just dropped into Endorsed" move, awaiting the endorse dialog.
+  const [endorseDialogState, setEndorseDialogState] = useState<{
+    stage: string;
+    orderedClientIds: number[];
+    clientName: string;
+    quotation: EndorseQuotation | null;
+    approvers: Approver[];
+  } | null>(null);
   // Pending "just dropped into Lost" move, awaiting the loss-reason dialog.
   const [lossDialogState, setLossDialogState] = useState<{
     stage: string;
     orderedClientIds: number[];
     clientName: string;
   } | null>(null);
+  /* Any other move (new column, or another sub-column of a group), awaiting
+     the move dialog: confirm it, or send it for approval. previousClients is
+     the board before the drop, put back on Cancel / approval. quotation is
+     undefined until the gate has answered (the dialog shows "checking"). */
+  const [moveDialogState, setMoveDialogState] = useState<{
+    stage: string;
+    orderedClientIds: number[];
+    clientId: number;
+    clientName: string;
+    fromLabel: string;
+    toLabel: string;
+    clears: string[];
+    milestone: MilestoneTarget | null;
+    previousClients: ClientSummary[];
+    quotation: EndorseQuotation | null | undefined;
+    approvers: Approver[];
+    approvalSuggested: boolean;
+  } | null>(null);
+  // Only sales files approval requests; admin is an approver.
+  const { role } = useAuth();
   // Set once a real drag starts, so the click that fires after dropping
   // a card doesn't also navigate to the client profile.
   const suppressClickRef = useRef(false);
   const [sortBy, setSortBy] = useState<SortKey>('manual');
+
+  // Which groups are expanded. Remembered per browser; storage may be blocked.
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? '[]'));
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]));
+    } catch {
+      /* not persisted; fine */
+    }
+  }, [expanded]);
+  const toggleGroup = (stage: string) =>
+    setExpanded((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(stage)) nextSet.delete(stage);
+      else nextSet.add(stage);
+      return nextSet;
+    });
+  const allExpanded = GROUP_STAGES.every((g) => expanded.has(g));
+  const anyExpanded = GROUP_STAGES.some((g) => expanded.has(g));
+  const totalTracks = PIPELINE.reduce((n, c) => n + (c.subs && expanded.has(c.stage) ? c.subs.length : 1), 0);
   const [summary, setSummary] = useState<CrmSummary | null>(null);
+
+  // Collapsed state persists across visits — someone who works with the rail
+  // shut shouldn't have to close it again every time they open the board.
+  // Wrapped: storage can throw in private windows, and the rail must still work.
+  const [isRailOpen, setIsRailOpen] = useState(() => {
+    try {
+      return localStorage.getItem('converge_crm_notification_rail') !== 'closed';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('converge_crm_notification_rail', isRailOpen ? 'open' : 'closed');
+    } catch {
+      /* not persisted; fine */
+    }
+  }, [isRailOpen]);
+  // Unread count for the collapsed spine, so a shut rail still signals news.
+  const { unreadCount } = useNotifications();
 
   // Toolbar filters. Only these two are offered because they are the only
   // opportunity attributes the API actually returns — see the Filter popover.
-  // Collapsed state persists across visits — someone who works with the log
-  // shut shouldn't have to close it again every time they open the board.
-  const [isActivityRailOpen, setIsActivityRailOpen] = useState(
-    () => localStorage.getItem('converge_crm_activity_rail') !== 'closed'
-  );
-  useEffect(() => {
-    localStorage.setItem('converge_crm_activity_rail', isActivityRailOpen ? 'open' : 'closed');
-  }, [isActivityRailOpen]);
 
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [minAmount, setMinAmount] = useState('');
   const [onlyWithQuotation, setOnlyWithQuotation] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const boardBottomScrollRef = useRef<HTMLDivElement>(null);
 
   const activeFilterCount = (minAmount.trim() !== '' ? 1 : 0) + (onlyWithQuotation ? 1 : 0);
   const isFilterActive = activeFilterCount > 0;
@@ -162,11 +258,7 @@ export default function CrmDashboardPage() {
   /* Extracted from the mount effect so a Won drop can re-run it. "Sales this
      month" is computed server-side from approved quotations, so once a drop
      approves one the tile is stale until this is called again. */
-  /* Bumped whenever a drag settles a quotation; handed to SalesTrendChart,
-     which refetches on every change. */
-  const [chartVersion, setChartVersion] = useState(0);
-
-  /* A move into Proposal the server refused because the quotation still needs
+  /* A move into Nego / Review the server refused because the quotation needs
      engineer sign-off. Holds everything the dialog needs to explain itself and
      to submit, so the board never has to re-derive the rule the API applied. */
   const [approvalGate, setApprovalGate] = useState<{
@@ -179,6 +271,7 @@ export default function CrmDashboardPage() {
     // with the override rather than asking the user to drag the card again.
     stage: string;
     orderedClientIds: number[];
+    milestone?: MilestoneTarget | null;
   } | null>(null);
   const [isSubmittingApproval, setIsSubmittingApproval] = useState(false);
 
@@ -204,6 +297,16 @@ export default function CrmDashboardPage() {
     void refreshSummary();
   }, []);
 
+  // Escape clears the strip's focus, like clicking the active card again.
+  useEffect(() => {
+    if (!focus) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFocus(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focus]);
+
   useEffect(() => {
     if (!toastMessage) return;
     const t = window.setTimeout(() => setToastMessage(null), 3000);
@@ -222,20 +325,39 @@ export default function CrmDashboardPage() {
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
   );
 
+  const fetchQuotes = async () => {
+    try {
+      const res = await apiFetch('/api/quotations');
+      if (!res.ok) return;
+      const data: PipelineQuote[] = await res.json();
+      setQuotes(data);
+      queryCache.set(CACHE_KEYS.quotationsAll, data);
+    } catch (err) {
+      console.error('Failed to load quotations for the action strip:', err);
+    }
+  };
+
   const fetchClients = async () => {
+    // Quotation statuses move with the board (Won approves, Lost rejects, a
+    // new quote lands in Quote), so every board refresh re-reads them too.
+    void fetchQuotes();
     // Only show the loading state on a true cold start (nothing cached);
     // otherwise revalidate silently behind the already-rendered board.
     const hasCache = queryCache.get<ClientSummary[]>(CACHE_KEYS.clients) !== undefined;
     try {
       if (!hasCache) setIsLoading(true);
       const res = await apiFetch('/api/clients');
-      if (res.ok) {
-        const data: ClientSummary[] = await res.json();
-        setClients(data);
-        queryCache.set(CACHE_KEYS.clients, data);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || body.title || `Request failed (${res.status})`);
       }
+      const data: ClientSummary[] = await res.json();
+      setClients(data);
+      queryCache.set(CACHE_KEYS.clients, data);
+      setClientsLoadError(null);
     } catch (err) {
       console.error(err);
+      setClientsLoadError(err instanceof Error ? err.message : 'Could not load clients.');
     } finally {
       setIsLoading(false);
     }
@@ -260,6 +382,14 @@ export default function CrmDashboardPage() {
 
   useEffect(() => {
     fetchClients();
+  }, []);
+
+  // A follow-up done from the rail changes a card's due chip; re-read the board.
+  useEffect(() => {
+    const onChanged = () => void fetchClients();
+    window.addEventListener(FOLLOW_UPS_CHANGED, onChanged);
+    return () => window.removeEventListener(FOLLOW_UPS_CHANGED, onChanged);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleClientCreated = (client: ClientSummary) => {
@@ -305,27 +435,53 @@ export default function CrmDashboardPage() {
     const activeIndex = clients.findIndex((c) => c.id === clientId);
     if (activeIndex === -1) return;
 
-    // The drop target is either a column (id = stage name) or another card
-    // (id = that client's id).
-    const isColumnDrop = STAGES.includes(overId as (typeof STAGES)[number]);
-    const overClient = isColumnDrop ? null : clients.find((c) => c.id.toString() === overId);
-    if (!isColumnDrop && !overClient) return;
+    // The drop target is a column / sub-column (see parseDropTarget) or another
+    // card (id = that client's id).
+    const columnTarget = parseDropTarget(overId);
+    const overClient = columnTarget ? null : clients.find((c) => c.id.toString() === overId);
+    if (!columnTarget && !overClient) return;
 
-    const newStage = isColumnDrop ? overId : overClient!.stage;
     const draggedClient = clients[activeIndex];
+    const requestedStage = columnTarget ? columnTarget.stage : boardStage(overClient!.stage);
+    const newStage = boardStage(draggedClient.stage) === requestedStage
+      ? draggedClient.stage
+      : requestedStage;
 
-    // A lead needs a quotation on record before it can advance — otherwise it
-    // snaps straight back to Leads. Moving straight to Lost is exempt: a lead
-    // can fall through before you ever quote it.
-    if (
-      draggedClient.stage === 'Leads' &&
-      newStage !== 'Leads' &&
-      newStage !== 'Lost' &&
-      draggedClient.quotationCount === 0
-    ) {
-      setErrorToastMessage(`Create a quotation for ${draggedClient.name} before moving it out of Leads`);
-      return;
-    }
+    /* Expanded group: the sub-column dropped into (or the one holding the card
+       dropped onto) decides the milestones. A card sits in the furthest
+       sub-column it has a date for, so the target's own date is recorded (if
+       empty) and, on a backward move, the group's later dates are cleared —
+       moving back is allowed; the move dialog says which dates it clears. */
+    const targetColumn = PIPELINE.find((c) => c.stage === requestedStage);
+    const targetSub =
+      targetColumn?.subs && expanded.has(requestedStage)
+        ? columnTarget
+          ? columnTarget.subIndex
+          : subIndexFor(overClient!, targetColumn)
+        : null;
+    const subs = targetColumn?.subs && targetSub != null ? targetColumn.subs : null;
+    const stampKey = subs ? subs[targetSub!].milestone : null;
+    const stamp = stampKey && !draggedClient[stampKey] ? stampKey : null;
+    const clearKeys = subs
+      ? subs
+          .slice(targetSub! + 1)
+          .map((s) => s.milestone)
+          .filter((m): m is MilestoneKey => m != null && !!draggedClient[m])
+      : [];
+    const milestone: MilestoneTarget | null =
+      stamp || clearKeys.length > 0 ? { clientId, key: stamp, clear: clearKeys } : null;
+    const withMove = (c: ClientSummary): ClientSummary => {
+      const moved: ClientSummary = { ...c, stage: newStage };
+      if (milestone?.key) moved[milestone.key] = new Date().toISOString();
+      milestone?.clear.forEach((k) => {
+        moved[k] = null;
+      });
+      return moved;
+    };
+    // A new column, or another sub-column of the same group. Anything else is
+    // a reorder within one column, which needs no confirmation.
+    const changesColumn = boardStage(draggedClient.stage) !== requestedStage;
+    const isMove = changesColumn || milestone != null;
 
     // A drag expresses an explicit order, so it has to win over whatever sort
     // key is active — otherwise the re-sort discards the drop and the card
@@ -337,14 +493,12 @@ export default function CrmDashboardPage() {
     let next: ClientSummary[];
     if (overClient) {
       const overIndex = clients.findIndex((c) => c.id === overClient.id);
-      next = arrayMove(clients, activeIndex, overIndex).map((c) =>
-        c.id === clientId ? { ...c, stage: newStage } : c
-      );
+      next = arrayMove(clients, activeIndex, overIndex).map((c) => (c.id === clientId ? withMove(c) : c));
     } else {
       // Dropped on the column's empty area: place at the bottom.
       next = [...clients];
       const [moved] = next.splice(activeIndex, 1);
-      next.push({ ...moved, stage: newStage });
+      next.push(withMove(moved));
     }
 
     setClients(next);
@@ -382,6 +536,39 @@ export default function CrmDashboardPage() {
       return;
     }
 
+    // Entering Endorsed: hold the move and ask whether it needs admin approval,
+    // who to notify (SMS / email) and whether it is a priority.
+    if (newStage === 'Endorsed' && previousStage !== 'Endorsed') {
+      let quotation: EndorseQuotation | null = null;
+      let approverList: Approver[] = [];
+      try {
+        const [gateRes, whoRes] = await Promise.all([
+          apiFetch(`/api/approvals/gate/${clientId}`),
+          apiFetch('/api/approvals/approvers')
+        ]);
+        if (gateRes.ok) {
+          const g = await gateRes.json();
+          if (g.quotationId) {
+            quotation = { id: g.quotationId, number: g.quotationNumber, amount: g.amount ?? 0, approvalState: g.approvalState ?? null };
+          }
+        }
+        if (whoRes.ok) {
+          const list = await whoRes.json();
+          approverList = Array.isArray(list) ? list : [];
+        }
+      } catch (err) {
+        console.error('Failed to prepare the endorse dialog:', err);
+      }
+      setEndorseDialogState({
+        stage: newStage,
+        orderedClientIds,
+        clientName: clients[activeIndex].name,
+        quotation,
+        approvers: approverList
+      });
+      return;
+    }
+
     // Entering Lost for the first time: hold the API call and ask why first,
     // so the reason is captured with the move.
     if (newStage === 'Lost' && previousStage !== 'Lost') {
@@ -389,7 +576,113 @@ export default function CrmDashboardPage() {
       return;
     }
 
-    await performReorder(newStage, orderedClientIds);
+    if (!isMove) {
+      await performReorder(newStage, orderedClientIds);
+      return;
+    }
+
+    /* Every other move waits for the move dialog, so a careless drag never
+       moves a deal. `clients` is still the board from before this drop. */
+    setMoveDialogState({
+      stage: newStage,
+      orderedClientIds,
+      clientId,
+      clientName: draggedClient.name,
+      fromLabel: stageDisplay(draggedClient),
+      toLabel: subs ? `${targetColumn!.label} · ${subs[targetSub!].label}` : targetColumn?.label ?? newStage,
+      clears: subs ? subs.filter((s) => s.milestone && clearKeys.includes(s.milestone)).map((s) => s.label) : [],
+      milestone,
+      previousClients: clients,
+      quotation: undefined,
+      approvers: [],
+      approvalSuggested: false
+    });
+    void loadMoveApprovalInfo(clientId, changesColumn && boardStage(newStage) === 'NegoReview');
+  };
+
+  /* What the move dialog needs for "Needs admin approval": the client's newest
+     quotation (approvals are filed against it), the approvers, and — for a move
+     into Nego / Review — whether the server's gate already requires sign-off,
+     in which case the box starts ticked. Loaded after the dialog opens so the
+     confirmation itself is instant. */
+  const loadMoveApprovalInfo = async (clientId: number, gateApplies: boolean) => {
+    let quotation: EndorseQuotation | null = null;
+    let approverList: Approver[] = [];
+    let suggested = false;
+    try {
+      const [gateRes, whoRes] = await Promise.all([
+        apiFetch(`/api/approvals/gate/${clientId}`),
+        apiFetch('/api/approvals/approvers')
+      ]);
+      if (gateRes.ok) {
+        const g = await gateRes.json();
+        if (g.quotationId) {
+          quotation = { id: g.quotationId, number: g.quotationNumber, amount: g.amount ?? 0, approvalState: g.approvalState ?? null };
+        }
+        suggested = gateApplies && g.allowed === false;
+      }
+      if (whoRes.ok) {
+        const list = await whoRes.json();
+        approverList = Array.isArray(list) ? list : [];
+      }
+    } catch (err) {
+      console.error('Failed to prepare the move dialog:', err);
+    }
+    setMoveDialogState((cur) =>
+      cur && cur.clientId === clientId ? { ...cur, quotation, approvers: approverList, approvalSuggested: suggested } : cur
+    );
+  };
+
+  // Puts the board back as it was before a drop that was not saved.
+  const restoreClients = (previous: ClientSummary[]) => {
+    setClients(previous);
+    queryCache.set(CACHE_KEYS.clients, previous);
+  };
+
+  /* Confirmed: make the move. With "Needs admin approval" ticked the card goes
+     back where it was instead, and the move is filed for approval — the server
+     makes it when an approver approves (approval purpose "Move"). */
+  const handleMoveConfirm = async (choice: MoveChoice) => {
+    if (!moveDialogState) return;
+    const { stage, orderedClientIds, milestone, quotation, toLabel, previousClients } = moveDialogState;
+    setMoveDialogState(null);
+
+    if (!choice.needsApproval || !quotation) {
+      await performReorder(stage, orderedClientIds, undefined, undefined, undefined, milestone);
+      return;
+    }
+
+    restoreClients(previousClients);
+    try {
+      const res = await apiFetch(`/api/approvals/submit/${quotation.id}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          emailUserIds: choice.emailUserIds,
+          smsUserIds: choice.smsUserIds,
+          isPriority: choice.isPriority,
+          purpose: 'Move',
+          targetStage: stage,
+          targetMilestone: milestone?.key ? milestoneApiName(milestone.key) : null,
+          clearMilestones: milestone ? milestone.clear.map(milestoneApiName) : []
+        })
+      });
+      if (res.ok) {
+        setToastMessage(`Move to ${toLabel} sent for approval${choice.isPriority ? ' (priority)' : ''}`);
+        await fetchClients();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setErrorToastMessage(err.error || 'The approval request failed — the card was not moved.');
+      }
+    } catch {
+      setErrorToastMessage('The approval request failed — the card was not moved.');
+    }
+  };
+
+  // Cancel puts the card back; nothing was saved for this drop.
+  const handleMoveCancel = () => {
+    if (!moveDialogState) return;
+    restoreClients(moveDialogState.previousClients);
+    setMoveDialogState(null);
   };
 
   // Fire-and-forget on purpose: the caller closes its dialog/UI immediately
@@ -400,16 +693,28 @@ export default function CrmDashboardPage() {
     orderedClientIds: number[],
     wonNotifyEmails?: string[],
     lossReason?: string,
-    skipApproval?: boolean
+    skipApproval?: boolean,
+    milestone?: MilestoneTarget | null
   ) => {
     try {
       const res = await apiFetch('/api/clients/reorder', {
         method: 'PUT',
-        body: JSON.stringify({ stage, orderedClientIds, wonNotifyEmails, lossReason, skipApproval })
+        body: JSON.stringify({
+          stage,
+          orderedClientIds,
+          wonNotifyEmails,
+          lossReason,
+          skipApproval,
+          // Recorded by the server only after the move itself succeeds.
+          milestoneClientId: milestone?.clientId,
+          milestone: milestone?.key ? milestoneApiName(milestone.key) : undefined,
+          // Backward move into an earlier sub-column: the later dates to clear.
+          clearMilestones: milestone && milestone.clear.length > 0 ? milestone.clear.map(milestoneApiName) : undefined
+        })
       });
 
       /* 409 is the approval gate, not a failure: the server refused a move into
-         Proposal because the quotation needs sign-off. The card is put back and
+         Nego / Review because the quotation needs sign-off. The card is put back and
          the dialog offers the one action that helps — sending it for approval.
          The rule itself is never evaluated here; the board only reacts to what
          the API decided, so the two can't drift apart. */
@@ -437,11 +742,12 @@ export default function CrmDashboardPage() {
           quotationNumber: gate.quotationNumber ?? null,
           amount: gate.amount ?? 0,
           stage,
-          orderedClientIds
+          orderedClientIds,
+          milestone
         });
         return;
       }
-0
+
       if (!res.ok) throw new Error(`Reorder failed with ${res.status}`);
 
       /* Card just landed in Won. The backend now also approves the client's
@@ -452,14 +758,6 @@ export default function CrmDashboardPage() {
 
          The booking outcome is reported first because it's the consequential
          one; the spreadsheet/email confirmations are secondary. */
-      /* Won approves the client's sent quotation and Lost now rejects it, so
-         either one moves the figures the header chart is drawn from. Both are
-         server-computed, so the chart has to be told to refetch — this bump is
-         what was missing when a card dropped into Won left the bars unchanged. */
-      if (stage === 'Won' || stage === 'Lost') {
-        setChartVersion((v) => v + 1);
-      }
-
       if (stage === 'Lost') {
         const data = await res.json().catch(() => null);
         if (data?.rejectedQuotationNumber) {
@@ -543,10 +841,10 @@ export default function CrmDashboardPage() {
      is sent explicitly, and records who did it against the quotation. */
   const handleSkipApproval = async () => {
     if (!approvalGate) return;
-    const { stage, orderedClientIds, quotationNumber } = approvalGate;
+    const { stage, orderedClientIds, quotationNumber, milestone } = approvalGate;
     setApprovalGate(null);
-    await performReorder(stage, orderedClientIds, undefined, undefined, true);
-    setToastMessage(`${quotationNumber ?? 'Quotation'} moved to Proposal without approval.`);
+    await performReorder(stage, orderedClientIds, undefined, undefined, true, milestone);
+    setToastMessage(`${quotationNumber ?? 'Quotation'} moved to Nego / Review without approval.`);
   };
 
   const handleWonEmailConfirm = (emails: string[]) => {
@@ -567,6 +865,54 @@ export default function CrmDashboardPage() {
   // called for this pending drop, so the card just needs to snap back.
   const handleWonEmailCancel = () => {
     setWonDialogState(null);
+    void fetchClients();
+  };
+
+  /* Move first, then file the approval request: if the request fails the card
+     is still endorsed and the toast says the approval didn't go through, which
+     is easier to retry (Send for Approval in the quotation) than a card that
+     snapped back. */
+  const handleEndorseConfirm = async (choice: EndorseChoice) => {
+    if (!endorseDialogState) return;
+    const { stage, orderedClientIds, quotation } = endorseDialogState;
+    setEndorseDialogState(null);
+    await performReorder(stage, orderedClientIds);
+
+    if (!choice.needsApproval || !quotation) {
+      setToastMessage('Moved to Endorsed.');
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/approvals/submit/${quotation.id}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          emailUserIds: choice.emailUserIds,
+          smsUserIds: choice.smsUserIds,
+          isPriority: choice.isPriority,
+          // An endorsement request: approving it keeps / puts the card in
+          // Endorsed (not the Nego / Review gate's move to Proposal).
+          purpose: 'Endorse'
+        })
+      });
+      if (res.ok) {
+        const channels = choice.emailUserIds.length + choice.smsUserIds.length;
+        setToastMessage(
+          `${quotation.number} endorsed${choice.isPriority ? ' as PRIORITY' : ''} — approval requested` +
+            (channels > 0 ? ` (${choice.smsUserIds.length} SMS, ${choice.emailUserIds.length} email)` : '')
+        );
+        await fetchClients();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setErrorToastMessage(err.error || 'Moved to Endorsed, but the approval request failed.');
+      }
+    } catch {
+      setErrorToastMessage('Moved to Endorsed, but the approval request failed.');
+    }
+  };
+
+  // Cancel snaps the card back — nothing was saved or sent for this drop.
+  const handleEndorseCancel = () => {
+    setEndorseDialogState(null);
     void fetchClients();
   };
 
@@ -632,10 +978,9 @@ export default function CrmDashboardPage() {
       }
     });
 
-  // Header summary. Counts only clients with a deal attached — "7 opportunities"
-  // should mean seven live deals, not seven rows including bare leads.
-  const opportunityCount = filteredClients.filter((c) => opportunityValue(c) > 0).length;
-  const pipelineValue = filteredClients.reduce((sum, c) => sum + opportunityValue(c), 0);
+  // Action-strip figures, from the same filtered list the columns show.
+  const stats = usePipelineStats(filteredClients, quotes ?? []);
+  const focusIds = focus ? stats[focus].clientIds : null;
 
   return (
     <div className="h-[calc(100vh-36px)] app-wallpaper flex items-stretch overflow-hidden">
@@ -643,7 +988,7 @@ export default function CrmDashboardPage() {
           so the sticky search+columns bar below actually pins — the app's
           <main> grows to fit content and never scrolls internally, which would
           otherwise leave position:sticky with nothing to stick to. */}
-      <div className="flex-1 min-w-0 overflow-y-auto">
+      <div className="flex-1 min-w-0 overflow-x-hidden overflow-y-auto">
         {/* Module tabs + page heading. Scrolls away normally (not pinned).
             pt-7 rather than pt-4: the app header is only 36px tall, so at pt-4
             the tab row sat ~8px off it and read as part of the header rather
@@ -653,10 +998,13 @@ export default function CrmDashboardPage() {
               2px orange underline rather than a filled block, so it reads as
               "you are here" without competing with the New Lead button — the
               only other orange element on screen. */}
-          <nav className="mb-4 flex items-end gap-6 border-b border-zinc-700" aria-label="Sales sections">
+          <nav className="mb-2 flex items-end gap-6" aria-label="Sales sections">
             {[
               { label: 'CRM', to: '/sales/crm', active: true },
-              { label: 'Projects', to: '/sales/quotations', active: false }
+              { label: 'Sales', to: '/sales/quotations', active: false },
+              // Public page (no app menu); its "Create quotation" brings a sized
+              // solar package back into the quotation generator.
+              { label: 'Solar Calculator', to: '/solarCalculator', active: false }
             ].map((tab) => (
               <button
                 key={tab.label}
@@ -674,182 +1022,183 @@ export default function CrmDashboardPage() {
             ))}
           </nav>
 
-          {/* Heading + one-line summary on the left, KPI on the right. Compact
-              on purpose: this strip is orientation, not content. */}
-          {/* Heading on the left, the year's won/lost chart filling everything
-              to its right up to the activity rail.
+          {/* "Pipeline Management" label, the board's controls 20px under it
+              (mt-5), then the action strip. The monthly chart that sat to the
+              right is gone, so all three span the board's full width. The
+              search box is capped at lg so it doesn't stretch across the page. */}
+          <div className="mb-3">
+            <div className="min-w-0">
+              <p className="mt-0.5 text-[12px] font-medium text-zinc-400">Pipeline Management</p>
+              <div className="mt-5 flex flex-wrap items-center gap-2">
+                {/* Primary action, and the only filled orange control on the page. */}
+                <Button onClick={() => setIsClientFormOpen(true)} size="sm" className="order-1 gap-1.5">
+                  <Plus className="h-3.5 w-3.5" /> New Lead
+                </Button>
 
-              The chart is pulled UP with a negative top margin so it rises past
-              the tab row to the top edge of this strip — it is the tallest thing
-              in the header and would otherwise sit in a shallow band under the
-              tabs. -mt-9 is the knob: less to drop it back under the tabs, more
-              to overlap them further. It only applies from lg up, where the tabs
-              (which stop well left of the chart) can't collide with it. */}
-          <div className="mb-3 flex flex-wrap items-start gap-4">
-       <div className="min-w-0 shrink-0">
-  <div className="flex items-center gap-2">
-    <h1 className="text-[20px] font-semibold tracking-tight text-zinc-50">
-      Sales
-    </h1>
-  </div>
-
-  <p className="mt-0.5 text-[12px] font-medium text-zinc-400">
-    Pipeline Management
-  </p>
-</div>
-
-            {/* The chart keeps its right edge against the activity rail and
-                gives up 40% of its width on the LEFT, so it reads as a compact
-                panel with air beside the heading rather than a band spanning the
-                whole strip. justify-end is what makes the shrink come off the
-                left; below lg it takes the full width, where there is none to
-                spare. */}
-            <div className="flex w-full min-w-0 flex-1 justify-end">
-              {/* 172px = the original 132 plus 30%, and the whole 40px of that
-                  growth is taken off the TOP: the negative margin goes from
-                  -36px to -76px so the bottom edge stays where it was and the
-                  panel rises further over the tab row instead of pushing the
-                  board down. Change the two together or it grows downward. */}
-              <div className="mt-3 h-[172px] w-full min-w-[320px] lg:-mt-[60px] lg:w-[60%]">
-                <SalesTrendChart refreshToken={chartVersion} />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Sticky bar: ONLY the search box locks into place once the analytics
-            above have scrolled past, so from then on only the card contents
-            scroll underneath. Its height (py-3 + h-10 input = 64px) is what the
-            column headers use as their sticky offset. */}
-        {/* Pipeline toolbar. Sticky, so it needs an opaque fill — cards would
-            otherwise scroll visibly through the search field. `border-y` marks
-            it as a band between the heading strip and the board. */}
-        <div className="sticky top-0 z-30 border-y border-zinc-700 bg-zinc-950">
-          <div className="flex flex-wrap items-center gap-2 px-6 py-2.5">
-            {/* Primary action, and the only filled orange control on the page. */}
-            <Button onClick={() => setIsClientFormOpen(true)} size="sm" className="gap-1.5">
-              <Plus className="h-3.5 w-3.5" /> New Lead
-            </Button>
-
-            {/* Search: square input with a leading icon. */}
-            <div className="relative flex-1 min-w-[180px] max-w-[420px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-              <input
-                type="text"
-                placeholder="Search clients..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-9 w-full border-0 bg-transparent pl-8 pr-2 text-[13px] text-zinc-50 placeholder:not-italic placeholder:text-zinc-500 focus:outline-none"
-              />
-            </div>
-
-            {/* Filter — the board's only view control, holding both what is
-                shown and the order it is shown in. Board order was a separate
-                select sitting next to this button; the two were one decision
-                ("which cards, arranged how") split across two widgets, and a
-                permanently-open select spent toolbar width on a setting that
-                is left alone most of the day.
-
-                ml-auto parks it at the far right, so the strip reads
-                action -> search on the left, view controls on the right, and
-                the popover opens from `right-0` — anchored left it would hang
-                off the edge of the page.
-
-                Only fields the API actually returns are offered — salesperson,
-                priority and follow-up date exist in the frontend model but are
-                not persisted server-side, so filtering on them would silently
-                match nothing. */}
-            <div className="relative ml-auto" ref={filterRef}>
-              <button
-                type="button"
-                onClick={() => setIsFilterOpen((v) => !v)}
-                className={`inline-flex h-9 items-center gap-1.5 border px-3 text-[11px] font-bold uppercase tracking-[0.08em] transition-colors duration-150 ${
-                  (isFilterActive || isSortActive)
-                    ? 'border-orange-500 bg-orange-50 text-orange-700'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-50 hover:bg-zinc-950'
-                }`}
-              >
-                Filter
-              </button>
-
-              {isFilterOpen && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-[240px] border border-zinc-700 bg-zinc-900 p-3 shadow-[0_8px_24px_-10px_rgba(27,47,76,0.3)]">
-                  <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-400">
-                    Filter opportunities
-                  </p>
-
-                  <label className="mb-1 block text-[11px] text-zinc-400">Minimum amount</label>
+                {/* Search: square input with a leading icon. */}
+                <div className="relative order-2 min-w-[150px] flex-1 lg:max-w-[420px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
                   <input
-                    type="number"
-                    min={0}
-                    value={minAmount}
-                    onChange={(e) => setMinAmount(e.target.value)}
-                    placeholder="0"
-                    className="mb-3 h-8 w-full border border-zinc-700 bg-zinc-900 px-2 text-[12px] text-zinc-50 tabular-nums focus:border-blue-600 focus:outline-none"
+                    type="text"
+                    placeholder="Search clients..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="h-9 w-full border border-zinc-700 bg-zinc-900 pl-8 pr-2 text-[13px] text-zinc-50 placeholder:not-italic placeholder:text-zinc-500 focus:border-blue-600 focus:outline-none"
                   />
+                </div>
 
-                  <label className="mb-3 flex items-center gap-2 text-[12px] text-zinc-300">
-                    <input
-                      type="checkbox"
-                      checked={onlyWithQuotation}
-                      onChange={(e) => setOnlyWithQuotation(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-orange-500"
-                    />
-                    Only with a quotation
-                  </label>
+                {/* Filter — the board's only view control, holding both what is
+                    shown and the order it is shown in. Board order was a separate
+                    select sitting next to this button; the two were one decision
+                    ("which cards, arranged how") split across two widgets, and a
+                    permanently-open select spent toolbar width on a setting that
+                    is left alone most of the day.
 
-                  {/* Order. Still a native select — a custom listbox here would
-                      add a second dropdown pattern for no gain. */}
-                  <div className="mb-3 border-t border-zinc-700 pt-3">
-                    <label
-                      htmlFor="crm-board-order"
-                      className="mb-1 block text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-400"
-                    >
-                      Order
-                    </label>
-                    <select
-                      id="crm-board-order"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as SortKey)}
-                      className="h-8 w-full border border-zinc-700 bg-zinc-900 px-2 text-[12px] font-medium text-zinc-50 focus:border-blue-600 focus:outline-none"
-                    >
-                      <option value="manual">Board order</option>
-                      <option value="updated">Recently updated</option>
-                      <option value="value">Highest value</option>
-                      <option value="lowestValue">Lowest value</option>
-                      <option value="oldest">Oldest first</option>
-                      <option value="newest">Newest first</option>
-                      <option value="name">Client name</option>
-                    </select>
-                  </div>
+                    ml-auto parks it at the far right, so the strip reads
+                    action -> search on the left, view controls on the right, and
+                    the popover opens from `right-0` — anchored left it would hang
+                    off the edge of the page.
 
-                  {/* Resets the order along with the filters: it is one of this
-                      panel's settings now, and a reset that left the board
-                      sorted by value would look like it had not worked. */}
+                    Only fields the API actually returns are offered — salesperson,
+                    priority and follow-up date exist in the frontend model but are
+                    not persisted server-side, so filtering on them would silently
+                    match nothing. */}
+                {/* Opens or closes every stage group at once; each group's own
+                    header toggles it alone. */}
+                <button
+                  type="button"
+                  onClick={() => setExpanded(allExpanded ? new Set() : new Set(GROUP_STAGES))}
+                  className="order-3 ml-auto inline-flex h-9 items-center gap-1 border border-zinc-700 bg-zinc-900 px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-zinc-50 transition-colors duration-150 hover:bg-zinc-950"
+                >
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${allExpanded ? 'rotate-90' : ''}`} />
+                  {allExpanded ? 'Collapse all' : 'Expand all'}
+                </button>
+
+                <div className="relative order-4" ref={filterRef}>
                   <button
                     type="button"
-                    onClick={() => {
-                      setMinAmount('');
-                      setOnlyWithQuotation(false);
-                      setSortBy('manual');
-                    }}
-                    className="w-full border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[10px] font-bold uppercase tracking-[0.08em] text-zinc-50 transition-colors hover:bg-zinc-800"
+                    onClick={() => setIsFilterOpen((v) => !v)}
+                    className={`inline-flex h-9 items-center gap-1.5 border px-3 text-[11px] font-bold uppercase tracking-[0.08em] transition-colors duration-150 ${
+                      (isFilterActive || isSortActive)
+                        ? 'border-orange-500 bg-orange-50 text-orange-700'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-50 hover:bg-zinc-950'
+                    }`}
                   >
-                    Reset all
+                    Filter
                   </button>
+
+                  {isFilterOpen && (
+                    <div className="absolute right-0 top-full z-40 mt-1 w-[min(240px,calc(100vw-2rem))] border border-zinc-700 bg-zinc-900 p-3 shadow-[0_8px_24px_-10px_rgba(27,47,76,0.3)]">
+                      <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-400">
+                        Filter opportunities
+                      </p>
+
+                      <label className="mb-1 block text-[11px] text-zinc-400">Minimum amount</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={minAmount}
+                        onChange={(e) => setMinAmount(e.target.value)}
+                        placeholder="0"
+                        className="mb-3 h-8 w-full border border-zinc-700 bg-zinc-900 px-2 text-[12px] text-zinc-50 tabular-nums focus:border-blue-600 focus:outline-none"
+                      />
+
+                      <label className="mb-3 flex items-center gap-2 text-[12px] text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={onlyWithQuotation}
+                          onChange={(e) => setOnlyWithQuotation(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-orange-500"
+                        />
+                        Only with a quotation
+                      </label>
+
+                      {/* Order. Still a native select — a custom listbox here would
+                          add a second dropdown pattern for no gain. */}
+                      <div className="mb-3 border-t border-zinc-700 pt-3">
+                        <label
+                          htmlFor="crm-board-order"
+                          className="mb-1 block text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-400"
+                        >
+                          Order
+                        </label>
+                        <select
+                          id="crm-board-order"
+                          value={sortBy}
+                          onChange={(e) => setSortBy(e.target.value as SortKey)}
+                          className="h-8 w-full border border-zinc-700 bg-zinc-900 px-2 text-[12px] font-medium text-zinc-50 focus:border-blue-600 focus:outline-none"
+                        >
+                          <option value="manual">Board order</option>
+                          <option value="updated">Recently updated</option>
+                          <option value="value">Highest value</option>
+                          <option value="lowestValue">Lowest value</option>
+                          <option value="oldest">Oldest first</option>
+                          <option value="newest">Newest first</option>
+                          <option value="name">Client name</option>
+                        </select>
+                      </div>
+
+                      {/* Resets the order along with the filters: it is one of this
+                          panel's settings now, and a reset that left the board
+                          sorted by value would look like it had not worked. */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMinAmount('');
+                          setOnlyWithQuotation(false);
+                          setSortBy('manual');
+                        }}
+                        className="w-full border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[10px] font-bold uppercase tracking-[0.08em] text-zinc-50 transition-colors hover:bg-zinc-800"
+                      >
+                        Reset all
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
+            </div>
+
+            {/* Action strip: four compact, left-aligned filter buttons under the
+                toolbar. Replaces the monthly chart (SalesTrendChart is kept
+                for the Sales page). */}
+            <div className="mt-3">
+              <PipelineActionStrip
+                stats={stats}
+                quotesLoaded={quotes !== null}
+                active={focus}
+                onToggle={(key) => setFocus((cur) => (cur === key ? null : key))}
+              />
             </div>
           </div>
-
-          {/* Stage names used to live here, in a strip detached from the cards
-              they labelled. They're now the header of each KanbanColumn panel,
-              pinned under this bar (see KanbanColumn), so each title groups
-              visually with its own cards. */}
         </div>
 
-        <div className="px-6 pb-10 pt-4">
-          {!isLoading && filteredClients.length === 0 && searchQuery === '' && !isFilterActive ? (
+        {/* <div className="mb-2 grid grid-cols-2 gap-x-5 gap-y-1 border-b border-zinc-800/70 px-6 pb-2 pt-1 sm:grid-cols-5">
+          {[
+            ['Pipeline Value', summary ? peso(summary.openQuotationValue) : '—'],
+            ['Open Deals', summary ? String(summary.openDeals) : '—'],
+            ['Awaiting Approval', summary ? String(summary.pendingProposals) : '—'],
+            ['Won This Month', summary ? peso(summary.salesThisMonth) : '—'],
+            ['Win Rate', summary ? `${summary.winRate}%` : '—']
+          ].map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <p className="truncate text-[9px] font-bold uppercase tracking-[0.08em] text-zinc-500">{label}</p>
+              <p className="truncate text-[15px] font-semibold tabular-nums text-zinc-100">{value}</p>
+            </div>
+          ))}
+        </div> */}
+
+
+        <div className="px-6 pb-10 pt-2">
+          {clientsLoadError ? (
+            <Card className="p-8 text-center border border-rose-300">
+              <AlertTriangle className="h-8 w-8 mx-auto mb-3 text-rose-600" />
+              <p className="font-semibold text-rose-700">Clients could not be loaded</p>
+              <p className="mt-1 text-sm text-zinc-600">{clientsLoadError}</p>
+              <Button variant="secondary" className="mt-4" onClick={() => void fetchClients()}>
+                Retry
+              </Button>
+            </Card>
+          ) : !isLoading && filteredClients.length === 0 && searchQuery === '' && !isFilterActive ? (
             <Card className="p-12 text-center">
               <Users className="h-10 w-10 mx-auto mb-4 text-zinc-600" />
               <p className="text-zinc-400">
@@ -880,32 +1229,108 @@ export default function CrmDashboardPage() {
                   `grid-cols-N` class would have to be a literal, so it could not
                   follow the stage list. See .crm-board in globals.css. */}
               <div
-                className="crm-board grid"
-                style={{ ['--crm-columns' as string]: STAGES.length }}
+                ref={boardScrollRef}
+                className="crm-board-viewport overflow-x-auto overscroll-x-contain"
+                onScroll={(event) => {
+                  if (boardBottomScrollRef.current) {
+                    boardBottomScrollRef.current.scrollLeft = event.currentTarget.scrollLeft;
+                  }
+                }}
               >
-                {STAGES.map((stage, stageIndex) => {
-                  const stageClients = filteredClients.filter((c) => c.stage === stage);
-                  return (
-                    <KanbanColumn
-                      key={stage}
-                      stage={stage}
-                      isLast={stageIndex === STAGES.length - 1}
-                    >
-                      <SortableContext
-                        items={stageClients.map((c) => c.id.toString())}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        {stageClients.map((client) => (
+                <div
+                  className="crm-board grid"
+                  style={{ ['--crm-columns' as string]: totalTracks }}
+                >
+                  {PIPELINE.map((column, columnIndex) => {
+                    const isLastColumn = columnIndex === PIPELINE.length - 1;
+                    const isExpanded = Boolean(column.subs) && expanded.has(column.stage);
+                    const columnClients = filteredClients.filter((c) => boardStage(c.stage) === column.stage);
+                    const renderCards = (list: ClientSummary[]) => (
+                      <SortableContext items={list.map((c) => c.id.toString())} strategy={verticalListSortingStrategy}>
+                        {list.map((client) => (
                           <KanbanCard
                             key={client.id}
                             client={client}
+                            isLegacyCancelled={client.stage === 'Cancelled'}
+                            highlightColor={focus ? FOCUS_COLORS[focus] : undefined}
+                            focus={focusIds ? (focusIds.has(client.id) ? 'match' : 'dim') : undefined}
                             onClick={() => handleCardClick(client.id)}
                           />
                         ))}
                       </SortableContext>
-                    </KanbanColumn>
-                  );
-                })}
+                    );
+                    // Groups get a chevron toggle and their project count; plain
+                    // stages just their name.
+                    const title = column.subs ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(column.stage)}
+                        aria-expanded={isExpanded}
+                        title={isExpanded ? 'Collapse' : 'Show sub-stages'}
+                        className="flex min-w-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.02em] text-zinc-50 transition-colors hover:text-blue-700"
+                      >
+                        <ChevronRight
+                          className={`h-3 w-3 shrink-0 transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`}
+                        />
+                        <span className="truncate">{column.label}</span>
+                        <span className="shrink-0 font-semibold tabular-nums text-zinc-500">· {columnClients.length}</span>
+                      </button>
+                    ) : (
+                      <span className="truncate text-[10px] font-bold uppercase tracking-[0.02em] text-zinc-50">
+                        {column.label}
+                      </span>
+                    );
+
+                    if (column.subs && isExpanded) {
+                      const subs = column.subs;
+                      return (
+                        <div
+                          key={column.stage}
+                          className="min-w-0 self-start"
+                          style={{ gridColumn: `span ${subs.length}` }}
+                        >
+                          <div
+                            className={`flex h-8 items-center justify-center border-b border-zinc-700 bg-zinc-950/90 px-2 ${
+                              isLastColumn ? '' : 'border-r'
+                            }`}
+                          >
+                            {title}
+                          </div>
+                          <motion.div
+                            className="grid"
+                            style={{ gridTemplateColumns: `repeat(${subs.length}, minmax(0, 1fr))` }}
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            transition={{ duration: 0.15 }}
+                          >
+                            {subs.map((sub, subIndex) => (
+                              <KanbanColumn
+                                key={sub.label}
+                                droppableId={`${column.stage}::${subIndex}`}
+                                subHeader={sub.label}
+                                isLast={isLastColumn && subIndex === subs.length - 1}
+                              >
+                                {renderCards(columnClients.filter((c) => subIndexFor(c, column) === subIndex))}
+                              </KanbanColumn>
+                            ))}
+                          </motion.div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <KanbanColumn
+                        key={column.stage}
+                        droppableId={column.stage}
+                        header={title}
+                        showSubRow={anyExpanded}
+                        isLast={isLastColumn}
+                      >
+                        {renderCards(columnClients)}
+                      </KanbanColumn>
+                    );
+                  })}
+                </div>
               </div>
 
               <DragOverlay>
@@ -919,48 +1344,67 @@ export default function CrmDashboardPage() {
           {/* <SalesOverview clients={clients} summary={summary} /> */}
         </div>
 
+        <div
+          ref={boardBottomScrollRef}
+          className={`crm-board-bottom-scrollbar fixed bottom-0 left-6 z-30 h-4 overflow-x-auto ${
+            isRailOpen ? 'right-6 xl:right-72' : 'right-6 xl:right-9'
+          }`}
+          aria-label="Scroll CRM columns horizontally"
+          onScroll={(event) => {
+            if (boardScrollRef.current) {
+              boardScrollRef.current.scrollLeft = event.currentTarget.scrollLeft;
+            }
+          }}
+        >
+          {/* 1px tall, in a 16px bar with a 14px scrollbar: a zero-height
+              spacer doesn't count as overflow, and the thumb then fills the
+              whole track. */}
+          <div aria-hidden="true" style={{ width: `${totalTracks * 176}px`, minWidth: '100%', height: 1 }} />
+        </div>
+
       </div>
 
-      {/* Right rail. Narrower than before (w-64) and collapsible to a 36px
-          spine: the pipeline is the workspace and the log is reference, so it
-          should be able to get out of the way. Only from xl up — below that it
-          would squeeze five columns into an unusable width. */}
-      {isActivityRailOpen ? (
-        <aside className="hidden xl:flex w-64 shrink-0 flex-col border-l border-zinc-700 bg-[#f2f6fb]">
-         
-          {/* The feed is the whole rail. A "View all activity" button used to sit
-              under it and jump to /sales/history, which is a sales REPORT, not
-              more activity — it answered a question nobody had asked here. */}
+      {/* Right rail: the department's notification bar and history (see
+          NotificationRail). w-72 gives the due-follow-up rows room for a check,
+          a title and a due label without truncating everything; the bottom
+          scrollbar above is offset by the same width (xl:right-72) so the two
+          never overlap. Collapsible to a 36px spine, and only from xl up —
+          below that it would squeeze the columns into an unusable width. */}
+      {isRailOpen ? (
+        <aside className="hidden xl:flex w-72 shrink-0 flex-col border-l border-zinc-700 bg-[#f2f6fb]">
           <div className="min-h-0 flex-1">
-            <ActivityFeed onlyMine scope="sales" />
+            <NotificationRail onCollapse={() => setIsRailOpen(false)} />
           </div>
         </aside>
       ) : (
         <aside className="hidden xl:flex w-9 shrink-0 flex-col items-center border-l border-zinc-700 bg-[#f2f6fb] py-2">
           <button
             type="button"
-            onClick={() => setIsActivityRailOpen(true)}
-            title="Show activity log"
-            aria-label="Show activity log"
+            onClick={() => setIsRailOpen(true)}
+            title="Show notifications"
+            aria-label="Show notifications"
             className="p-1 text-zinc-500 transition-colors hover:text-zinc-50"
           >
             <PanelRightOpen className="h-3.5 w-3.5" />
           </button>
-           <button
-              type="button"
-              onClick={() => setIsActivityRailOpen(false)}
-              title="Collapse activity log"
-              aria-label="Collapse activity log"
-              className="p-1 text-zinc-500 transition-colors hover:text-zinc-50"
-            >
-              <PanelRightClose className="h-3.5 w-3.5" />
-            </button>
+          <button
+            type="button"
+            onClick={() => setIsRailOpen(true)}
+            title={unreadCount > 0 ? `${unreadCount} unread` : 'Notifications'}
+            aria-label="Show notifications"
+            className="relative mt-1 p-1 text-zinc-500 transition-colors hover:text-zinc-50"
+          >
+            <Bell className="h-3.5 w-3.5" />
+            {unreadCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 bg-orange-500" aria-hidden="true" />
+            )}
+          </button>
           {/* Vertical label so the collapsed spine still says what it is. */}
           <span
             className="mt-3 text-[10px] font-bold uppercase tracking-[0.1em] text-blue-600"
             style={{ writingMode: 'vertical-rl' }}
           >
-            Activity Log
+            Notifications
           </span>
         </aside>
       )}
@@ -1064,7 +1508,7 @@ export default function CrmDashboardPage() {
 
                 <button
                   type="button"
-                  title="Move to Proposal without approval — this is recorded against the quotation"
+                  title="Move to Nego / Review without approval — this is recorded against the quotation"
                   className="px-4 py-2 text-[13px] text-zinc-400 underline underline-offset-2 transition-colors hover:text-zinc-200"
                   onClick={() => void handleSkipApproval()}
                 >
@@ -1105,6 +1549,35 @@ export default function CrmDashboardPage() {
             onConfirm={handleWonEmailConfirm}
             onSkip={handleWonEmailSkip}
             onCancel={handleWonEmailCancel}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {endorseDialogState && (
+          <EndorseDialog
+            clientName={endorseDialogState.clientName}
+            quotation={endorseDialogState.quotation}
+            approvers={endorseDialogState.approvers}
+            onConfirm={(choice) => void handleEndorseConfirm(choice)}
+            onCancel={handleEndorseCancel}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {moveDialogState && (
+          <MoveCardDialog
+            clientName={moveDialogState.clientName}
+            fromLabel={moveDialogState.fromLabel}
+            toLabel={moveDialogState.toLabel}
+            clears={moveDialogState.clears}
+            quotation={moveDialogState.quotation}
+            approvers={moveDialogState.approvers}
+            allowApproval={role === 'quotation'}
+            approvalSuggested={moveDialogState.approvalSuggested}
+            onConfirm={(choice) => void handleMoveConfirm(choice)}
+            onCancel={handleMoveCancel}
           />
         )}
       </AnimatePresence>

@@ -38,6 +38,8 @@ export interface PRItem {
   unit: string;
   status: string;
   productId?: number;
+  /** Quoted unit price, when the request came from a quotation. */
+  unitPrice?: number | null;
 }
 
 export interface BOMItem {
@@ -58,6 +60,13 @@ export interface BOMItem {
   // Where that supplier is — street address, store, branch. Edited beside the
   // supplier name in the per-item note panel.
   supplierAddress?: string | null;
+  /* The purchase order this line is on (not cancelled), and how much of it
+     was ordered / received there. Set once the request is approved. */
+  purchaseOrderId?: string | null;
+  poNumber?: string | null;
+  poStatus?: string | null;
+  quantityOrdered?: number | null;
+  quantityReceived?: number | null;
   evidenceImageUrl?: string | null;
   price?: number | null;
   // Procurement-side rates, applied to this line's gross subtotal.
@@ -78,6 +87,8 @@ export interface PurchaseRequest {
   id: string;
   prNumber: string;
   clientName: string;
+  /** The quotation's name when sent from sales. */
+  projectName?: string | null;
   shippingAddress: string;
   remarks?: string | null;
   status: string;
@@ -85,6 +96,15 @@ export interface PurchaseRequest {
   quotationId?: number | null;
   isSeenByPurchasing: boolean;
   attachmentPdfUrl?: string | null;
+  /* Purchase-order approval: null until submitted; Pending while an engineer /
+     admin decides; Approved once the PO exists; Rejected = back to purchasing. */
+  approvalState?: 'Pending' | 'Approved' | 'Rejected' | null;
+  approvalRequestedBy?: string | null;
+  approvalRequestedAt?: string | null;
+  approvalDecidedBy?: string | null;
+  approvalDecidedAt?: string | null;
+  approvalNote?: string | null;
+  approvalAmount?: number | null;
   requestDate: string;
   createdAt: string;
   // Nullable: the entity's UpdatedAt is DateTime?, so a record never touched
@@ -95,6 +115,19 @@ export interface PurchaseRequest {
 }
 
 export const ITEM_STATUSES = ['Pending', 'Ordered', 'Received', 'Ready', 'Cancelled'];
+
+/* What purchasing sets by hand on a request line: Pending (not sourced yet),
+   Ready (vendor and price chosen) or Cancelled. Ordered and Received come from
+   the purchase orders once the request is approved. */
+export const SOURCING_STATUSES = ['Pending', 'Ready', 'Cancelled'];
+
+// Manual purchase orders (no request behind them) on the delivery calendar.
+export interface CalendarOrder {
+  poNumber: string;
+  vendorName: string | null;
+  expectedArrivalDate: string | null;
+  receiptStatus: string | null;
+}
 
 export const peso = (n: number) =>
   `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -108,7 +141,13 @@ export const isSalesSourced = (pr: PurchaseRequest) => pr.source === 'Quotation'
    and the PDF heading, which builds the same rule in
    PurchaseRequestPdfService.cs). Keep the three in step. */
 export const documentTypeShort = (pr: PurchaseRequest) =>
-  pr.status === 'Ordered' ? 'Order' : 'Request';
+  pr.status === 'Ordered'
+    ? 'Order'
+    : pr.approvalState === 'Pending'
+      ? 'For approval'
+      : pr.approvalState === 'Rejected'
+        ? 'Not approved'
+        : 'Request';
 
 /* Row tint by item status, so a glance down the table separates finished lines
    from dead ones without reading the status column. Pending (and the in-flight
@@ -273,7 +312,7 @@ export function SortableTh({
 /* Full-month delivery calendar. Days with arrivals get a bright color wash
    instead of a marker/badge; clicking such a day lists what's due below the
    grid (no hover popover). */
-export function ArrivalsCalendar({ prs }: { prs: PurchaseRequest[] }) {
+export function ArrivalsCalendar({ prs, orders = [] }: { prs: PurchaseRequest[]; orders?: CalendarOrder[] }) {
   const now = new Date();
   const [cursor, setCursor] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
   const [selectedDay, setSelectedDay] = useState<Date | null>(null);
@@ -290,6 +329,13 @@ export function ArrivalsCalendar({ prs }: { prs: PurchaseRequest[] }) {
       });
       arrivalsByDay.set(key, list);
     });
+  });
+  orders.forEach((o) => {
+    if (!o.expectedArrivalDate) return;
+    const key = new Date(o.expectedArrivalDate).toDateString();
+    const list = arrivalsByDay.get(key) ?? [];
+    list.push({ label: `${o.poNumber} — ${o.vendorName ?? 'No vendor'}`, received: o.receiptStatus === 'full' });
+    arrivalsByDay.set(key, list);
   });
 
   const year = cursor.getFullYear();

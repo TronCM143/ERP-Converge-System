@@ -8,6 +8,7 @@
 
 	<ItemGroup>
 		<PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+		<PackageReference Include="ClosedXML" Version="0.104.2" />
 		<PackageReference Include="DotNetEnv" Version="3.2.0" />
 		<PackageReference Include="Google.Apis.Gmail.v1" Version="1.74.0.4162" />
 		<PackageReference Include="Google.Apis.Sheets.v4" Version="1.75.0.4178" />

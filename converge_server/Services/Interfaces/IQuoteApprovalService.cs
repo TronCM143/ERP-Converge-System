@@ -5,6 +5,12 @@ namespace converge_server.Services.Interfaces
     /// <summary>Why a client card cannot leave the Quote stage yet.</summary>
     public record ApprovalGate(bool Allowed, string? Reason, int? QuotationId, string? QuotationNumber, decimal Amount);
 
+    /* A CRM board move held for approval (purpose "Move"): the stage the card
+       goes to once approved, the milestone to record there (a sub-column of an
+       expanded group) and the group's later milestones to clear (a backward
+       move). Milestone names are Client / Quotation date properties. */
+    public record ApprovalMoveTarget(string Stage, string? Milestone, IReadOnlyList<string>? ClearMilestones);
+
     public interface IQuoteApprovalService
     {
         Task<decimal> GetThresholdAsync();
@@ -23,6 +29,11 @@ namespace converge_server.Services.Interfaces
         /// the request still exists and still shows on the dashboard.
         /// </param>
         Task<QuoteApproval> SubmitAsync(int quotationId, string submittedBy, List<int>? notifyUserIds = null);
+
+        /* The Endorsed dialog's version: channels chosen per approver (email
+           and/or SMS) and an optional priority flag. Null channel lists fall
+           back to SubmitAsync's behaviour. */
+        Task<QuoteApproval> SubmitAsync(int quotationId, string submittedBy, List<int>? emailUserIds, List<int>? smsUserIds, bool isPriority, string? purpose = null, ApprovalMoveTarget? move = null);
         /// <param name="deciderIsAdmin">
         /// Whether the caller holds the admin role. Amount-band routing is
         /// enforced here rather than in the controller so every path into a

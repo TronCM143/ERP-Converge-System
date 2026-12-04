@@ -71,7 +71,7 @@ namespace converge_server.Controllers
 
             try
             {
-                var quotation = await _quotationService.CreateQuotationAsync(dto);
+                var quotation = await _quotationService.CreateQuotationAsync(dto, User.Identity?.Name ?? "system");
                 var full = await _quotationService.GetQuotationAsync(quotation.Id);
                 return CreatedAtAction(nameof(GetQuotation), new { quotationId = quotation.Id }, MapToResponse(full!));
             }
@@ -133,12 +133,14 @@ namespace converge_server.Controllers
         {
             try
             {
-                var purchaseRequest = await _quotationService.SendToPurchasingAsync(quotationId);
+                var purchaseRequest = await _quotationService.SendToPurchasingAsync(quotationId, User.Identity?.Name ?? "system");
                 return Ok(new
                 {
                     purchaseRequest.Id,
                     purchaseRequest.PRNumber,
-                    purchaseRequest.Status
+                    purchaseRequest.Status,
+                    purchaseRequest.ProjectName,
+                    purchaseRequest.AttachmentPdfUrl
                 });
             }
             catch (KeyNotFoundException ex)
@@ -161,6 +163,44 @@ namespace converge_server.Controllers
                 var wonSheetSaved = await _quotationService.ApproveAsync(quotationId, actorUsername, dto?.Emails);
                 var quotation = await _quotationService.GetQuotationAsync(quotationId);
                 return Ok(new { message = "Quotation approved.", quotation = MapToResponse(quotation!), wonSheetSaved });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { error = ex.Message });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        // One project's milestone dates (full set; null clears a date).
+        [HttpPut("{quotationId:int}/milestones")]
+        [Authorize(Roles = "quotation")]
+        public async Task<IActionResult> UpdateMilestones(int quotationId, [FromBody] ProjectMilestonesDto dto)
+        {
+            try
+            {
+                var q = await _quotationService.UpdateMilestonesAsync(quotationId, dto, User.Identity?.Name ?? "system");
+                var body = new ProjectMilestonesDto();
+                Models.Entities.PipelineMilestones.Assign(q, body);
+                return Ok(body);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { error = ex.Message });
+            }
+        }
+
+        [HttpPost("{quotationId:int}/renew")]
+        [Authorize(Roles = "quotation")]
+        public async Task<IActionResult> Renew(int quotationId)
+        {
+            try
+            {
+                var renewed = await _quotationService.RenewAsync(quotationId, User.Identity?.Name ?? "system");
+                var full = await _quotationService.GetQuotationAsync(renewed.Id);
+                return Ok(MapToResponse(full!));
             }
             catch (KeyNotFoundException ex)
             {
@@ -259,6 +299,19 @@ namespace converge_server.Controllers
                 LaborTotal = quotation.LaborTotal,
                 GrandTotal = quotation.GrandTotal,
                 PurchaseRequestId = quotation.PurchaseRequestId,
+                ValidUntil = quotation.ValidUntil,
+                SiteSurveyEndorsedAt = quotation.SiteSurveyEndorsedAt,
+                SiteSurveyCompletedAt = quotation.SiteSurveyCompletedAt,
+                EngineeringDesignEndorsedAt = quotation.EngineeringDesignEndorsedAt,
+                EngineeringDesignCompletedAt = quotation.EngineeringDesignCompletedAt,
+                RfqBomEndorsedAt = quotation.RfqBomEndorsedAt,
+                RfqBomCompletedAt = quotation.RfqBomCompletedAt,
+                QuoteEndorsedAt = quotation.QuoteEndorsedAt,
+                QuoteSubmittedAt = quotation.QuoteSubmittedAt,
+                NegoReviewStartedAt = quotation.NegoReviewStartedAt,
+                NegoReviewCompletedAt = quotation.NegoReviewCompletedAt,
+                SalesOrderId = quotation.SalesOrder?.Id,
+                SalesOrderNumber = quotation.SalesOrder?.OrderNumber,
                 CreatedAt = quotation.CreatedAt,
                 UpdatedAt = quotation.UpdatedAt,
                 MaterialItems = quotation.MaterialItems.Select(i => new QuotationMaterialItemResponseDto

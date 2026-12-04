@@ -13,6 +13,14 @@ namespace converge_server.Models.DTOs.PurchaseRequestItem
         [Required]
         [Range(1, int.MaxValue)]
         public int Quantity { get; set; }
+
+        // Optional; "pcs" when omitted.
+        [MaxLength(20)]
+        public string? Unit { get; set; }
+
+        // Optional; set when the request is raised from a quotation.
+        [Range(0, double.MaxValue)]
+        public decimal? UnitPrice { get; set; }
     }
 }
 

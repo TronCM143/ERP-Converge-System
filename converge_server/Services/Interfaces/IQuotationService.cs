@@ -5,7 +5,7 @@ namespace converge_server.Services.Interfaces
 {
     public interface IQuotationService
     {
-        Task<Quotation> CreateQuotationAsync(CreateQuotationDto dto);
+        Task<Quotation> CreateQuotationAsync(CreateQuotationDto dto, string actorUsername = "system");
 
         /* The reference the NEXT created quotation would be given, so the
            editor can show it in its header before anything is saved.
@@ -17,10 +17,16 @@ namespace converge_server.Services.Interfaces
         Task<Quotation> UpdateQuotationAsync(int quotationId, CreateQuotationDto dto, string actorUsername);
         Task<IEnumerable<Quotation>> GetQuotationsAsync(int? clientId = null);
         Task<Quotation?> GetQuotationAsync(int quotationId);
-        Task<PurchaseRequest> SendToPurchasingAsync(int quotationId);
+        Task<PurchaseRequest> SendToPurchasingAsync(int quotationId, string actorUsername = "system");
         Task<bool> ApproveAsync(int quotationId, string actorUsername, List<string>? notifyEmails = null);
         Task RejectAsync(int quotationId, string actorUsername);
         Task<(byte[] Bytes, string FileName)> GenerateQuotationPdfAsync(int quotationId);
         Task<int> SendQuotationPdfAsync(int quotationId, List<string> emails, string actorUsername);
+
+        /* Re-quotes a lapsed (or about-to-lapse) quotation: a new Draft with a new
+           number, a fresh validity period and CURRENT catalog prices. The old one
+           is left as it was - it is the record of what was offered then. */
+        Task<Quotation> RenewAsync(int quotationId, string actorUsername);
+        Task<Quotation> UpdateMilestonesAsync(int quotationId, IPipelineMilestones dates, string actorUsername);
     }
 }

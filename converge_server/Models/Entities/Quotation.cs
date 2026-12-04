@@ -26,7 +26,7 @@ namespace converge_server.Models.Entities
         Rejected = 3
     }
 
-    public class Quotation
+    public class Quotation : IPipelineMilestones
     {
         [Key]
         public int Id { get; set; }
@@ -49,6 +49,19 @@ namespace converge_server.Models.Entities
 
         [MaxLength(200)]
         public string? ProjectType { get; set; }
+
+        /* This project's pipeline milestones (see PipelineMilestones). Per
+           quotation, so each project of a repeat client is tracked on its own. */
+        public DateTime? SiteSurveyEndorsedAt { get; set; }
+        public DateTime? SiteSurveyCompletedAt { get; set; }
+        public DateTime? EngineeringDesignEndorsedAt { get; set; }
+        public DateTime? EngineeringDesignCompletedAt { get; set; }
+        public DateTime? RfqBomEndorsedAt { get; set; }
+        public DateTime? RfqBomCompletedAt { get; set; }
+        public DateTime? QuoteEndorsedAt { get; set; }
+        public DateTime? QuoteSubmittedAt { get; set; }
+        public DateTime? NegoReviewStartedAt { get; set; }
+        public DateTime? NegoReviewCompletedAt { get; set; }
 
         [MaxLength(200)]
         public string? ProcurementType { get; set; }
@@ -77,6 +90,15 @@ namespace converge_server.Models.Entities
            before this existed; the PDF simply omits the line. */
         public DateTime? ValidUntil { get; set; }
 
+        /* Bookkeeping for the reminder worker: each is stamped the first time
+           the matching notification goes out ("expires in N days", then
+           "expired"), so a sweep every half hour sends each one once. Expiry
+           itself is never stored - it is ValidUntil in the past on a quotation
+           that is still Draft or Sent, the same way Invoice derives Overdue. */
+        public DateTime? ExpiryReminderSentAt { get; set; }
+
+        public DateTime? ExpiredNotifiedAt { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
@@ -101,6 +123,9 @@ namespace converge_server.Models.Entities
 
         // Every submission cycle, newest last. Doubles as the approval history.
         public ICollection<QuoteApproval> Approvals { get; set; } = new List<QuoteApproval>();
+
+        // The order this quotation became once won. At most one (unique index).
+        public SalesOrder? SalesOrder { get; set; }
 
         public ICollection<QuotationMaterialItem> MaterialItems { get; set; } = new List<QuotationMaterialItem>();
         public ICollection<QuotationLaborItem> LaborItems { get; set; } = new List<QuotationLaborItem>();

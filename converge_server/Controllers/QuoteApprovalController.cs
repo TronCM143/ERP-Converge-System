@@ -66,7 +66,9 @@ namespace converge_server.Controllers
             var rows = await query
                 // Pending sorts oldest-first: the longest wait is the most
                 // urgent. Decided lists sort newest-first, as history.
-                .OrderBy(a => a.Status == QuoteApprovalStatus.Pending ? a.SubmittedAt : DateTime.MaxValue)
+                // Priority requests first among the pending ones.
+                .OrderByDescending(a => a.Status == QuoteApprovalStatus.Pending && a.IsPriority)
+                .ThenBy(a => a.Status == QuoteApprovalStatus.Pending ? a.SubmittedAt : DateTime.MaxValue)
                 .ThenByDescending(a => a.DecidedAt ?? a.SubmittedAt)
                 .Take(limit)
                 .Select(a => new
@@ -84,6 +86,9 @@ namespace converge_server.Controllers
                     a.DecidedBy,
                     a.DecidedAt,
                     a.RejectionReason,
+                    a.IsPriority,
+                    a.Purpose,
+                    a.TargetStage,
 
                     /* Margin, the question actually behind "should this be
                        approved". Costs are the per-line snapshots taken when the
@@ -156,8 +161,15 @@ namespace converge_server.Controllers
         public async Task<IActionResult> GetGate(int clientId)
         {
             var gate = await _approvalService.EvaluateClientAsync(clientId);
+            // The Endorsed dialog needs to know if the quote is already waiting.
+            var approvalState = gate.QuotationId == null ? null : await _context.Quotations
+                .AsNoTracking()
+                .Where(q => q.Id == gate.QuotationId)
+                .Select(q => q.ApprovalState.ToString())
+                .FirstOrDefaultAsync();
             return Ok(new
             {
+                approvalState,
                 allowed = gate.Allowed,
                 reason = gate.Reason,
                 quotationId = gate.QuotationId,
@@ -188,8 +200,29 @@ namespace converge_server.Controllers
 
         public class SubmitDto
         {
-            /// <summary>Approver user ids ticked in the dialog.</summary>
+            /// <summary>Approver user ids ticked in the dialog (both channels).</summary>
             public List<int>? NotifyUserIds { get; set; }
+
+            /// <summary>Endorsed dialog: who gets an email. Takes precedence over NotifyUserIds.</summary>
+            public List<int>? EmailUserIds { get; set; }
+
+            /// <summary>Endorsed dialog: who gets a text.</summary>
+            public List<int>? SmsUserIds { get; set; }
+
+            public bool IsPriority { get; set; }
+
+            /// <summary>"Endorse" for an endorsement request (approval moves the client to Endorsed),
+            /// "Move" for a CRM board move held for approval (approval makes the move).</summary>
+            public string? Purpose { get; set; }
+
+            /// <summary>Purpose "Move": the ClientStage the card goes to once approved.</summary>
+            public string? TargetStage { get; set; }
+
+            /// <summary>Purpose "Move": the milestone to record in that stage (a sub-column).</summary>
+            public string? TargetMilestone { get; set; }
+
+            /// <summary>Purpose "Move": the group's later milestones to clear (a backward move).</summary>
+            public List<string>? ClearMilestones { get; set; }
         }
 
         [HttpPost("submit/{quotationId:int}")]
@@ -198,8 +231,11 @@ namespace converge_server.Controllers
         {
             try
             {
-                var approval = await _approvalService.SubmitAsync(
-                    quotationId, User.Identity?.Name ?? "sales", dto?.NotifyUserIds);
+                var actor = User.Identity?.Name ?? "sales";
+                var approval = dto != null && (dto.EmailUserIds != null || dto.SmsUserIds != null || dto.IsPriority || dto.Purpose != null)
+                    ? await _approvalService.SubmitAsync(quotationId, actor, dto.EmailUserIds, dto.SmsUserIds, dto.IsPriority, dto.Purpose,
+                        dto.TargetStage != null ? new ApprovalMoveTarget(dto.TargetStage, dto.TargetMilestone, dto.ClearMilestones) : null)
+                    : await _approvalService.SubmitAsync(quotationId, actor, dto?.NotifyUserIds);
                 return Ok(new { approval.Id, approval.QuotationId, Status = approval.Status.ToString(), approval.SubmittedAt });
             }
             catch (KeyNotFoundException ex)

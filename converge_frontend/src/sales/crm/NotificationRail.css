@@ -1,0 +1,328 @@
+/* CRM notification rail. Same recessed blue surface as the activity log it
+   replaced (#f2f6fb wash, solid navy top rule, one-step-darker header band), so
+   the board keeps its look; the new parts — the due block, the tabs, the
+   received/done icons — are built from the same few blues plus the app's single
+   orange accent for "unread".
+
+   Layout is a fixed column: header, due block and toolbar are shrink-0, and ONLY
+   the list scrolls. Nothing is absolutely positioned, so nothing can overlap
+   when the rail is short or a title runs long — long text wraps or truncates
+   inside its own row. */
+.nrail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #f2f6fb;
+  border-top: 2px solid #3a598f;
+  color: #1b2f4c;
+  overflow: hidden;
+}
+
+/* ── Header ────────────────────────────────────────────────────────────── */
+.nrail__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  background: #e3ebf5;
+  border-bottom: 1px solid #ccd6e6;
+  flex-shrink: 0;
+}
+
+.nrail__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #2b446b;
+}
+
+.nrail__badge {
+  background: #f97316;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nrail__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nrail__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: #5b7196;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.nrail__icon-btn:hover:not(:disabled) {
+  background: #ffffff;
+  color: #1b2f4c;
+}
+
+.nrail__icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.nrail__spin {
+  animation: nrail-spin 0.8s linear infinite;
+}
+
+@keyframes nrail-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Tabs + search ─────────────────────────────────────────────────────── */
+.nrail__toolbar {
+  flex-shrink: 0;
+  border-bottom: 1px solid #ccd6e6;
+  background: #e3ebf5;
+}
+
+.nrail__tabs {
+  display: flex;
+  gap: 14px;
+  padding: 0 12px;
+}
+
+.nrail__tab {
+  position: relative;
+  margin-bottom: -1px;
+  padding: 7px 0 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5b7196;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.nrail__tab:hover {
+  color: #1b2f4c;
+}
+
+.nrail__tab--active {
+  color: #1b2f4c;
+  border-bottom-color: #f97316;
+}
+
+/* Inline, not absolutely positioned: it takes its own space after the label, so
+   it can never poke outside the tab or sit on the next one. */
+.nrail__tab-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 4px;
+  vertical-align: 2px;
+  background: #f97316;
+}
+
+.nrail__search {
+  position: relative;
+  border-top: 1px solid #ccd6e6;
+  background: #f2f6fb;
+}
+
+.nrail__search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #5b7196;
+  pointer-events: none;
+}
+
+.nrail__search-input {
+  width: 100%;
+  padding: 6px 10px 6px 32px;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  color: #1b2f4c;
+}
+
+.nrail__search-input:focus {
+  outline: none;
+  background: #ffffff;
+}
+
+.nrail__search-input::placeholder {
+  color: #5b7196;
+}
+
+/* ── History list ──────────────────────────────────────────────────────── */
+.nrail__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+.nrail__list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.nrail__list::-webkit-scrollbar-thumb {
+  background: #ccd6e6;
+}
+
+.nrail__placeholder {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  font-style: italic;
+  color: #5b7196;
+}
+
+/* Sticky so the current day stays labelled while its rows scroll under it. */
+.nrail__day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 5px 12px 4px;
+  background: #f2f6fb;
+  border-bottom: 1px solid #dde5f0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5b7196;
+}
+
+/* Three tracks — icon, text, time — so the time column lines up down the list
+   and a long title can only ever grow downward inside the middle track. */
+.nrail__item {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 8px;
+  width: 100%;
+  padding: 8px 10px 8px 10px;
+  border: none;
+  border-bottom: 1px solid #dde5f0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.nrail__item:hover {
+  background: #ffffff;
+}
+
+.nrail__item--static {
+  cursor: default;
+}
+
+/* Unread: a white row and a heavier title, so new things read as new without a
+   second colour. */
+.nrail__item--unread {
+  background: #ffffff;
+}
+
+.nrail__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  background: #e4eaf3;
+  color: #3a598f;
+}
+
+/* Received kinds get a tint of meaning; plain activity stays neutral grey-blue. */
+.nrail__icon--followup {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.nrail__icon--expiry {
+  background: #fee2e2;
+  color: #be123c;
+}
+
+.nrail__icon--order {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.nrail__icon--inbox {
+  background: #dbe6f7;
+  color: #2b446b;
+}
+
+.nrail__icon--activity {
+  background: transparent;
+  border: 1px solid #ccd6e6;
+  color: #5b7196;
+}
+
+.nrail__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nrail__item-title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #1b2f4c;
+  overflow-wrap: anywhere;
+}
+
+.nrail__item--unread .nrail__item-title {
+  font-weight: 700;
+}
+
+.nrail__item-sub {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #5b7196;
+  overflow-wrap: anywhere;
+}
+
+.nrail__time {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding-top: 1px;
+  font-size: 10px;
+  color: #64788f;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.nrail__unread {
+  width: 6px;
+  height: 6px;
+  background: #f97316;
+}
