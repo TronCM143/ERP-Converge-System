@@ -1,8 +1,5 @@
-import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Boxes, CheckCircle2, ClipboardList, LineChart, Wrench } from 'lucide-react';
-
-import TechOperationsPanel from './TechOperationsPanel';
 
 const tileClass = "group flex h-24 w-24 flex-col items-center justify-center gap-1 border border-zinc-800 bg-zinc-900 text-zinc-400 transition-colors hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-50";
 
@@ -26,11 +23,15 @@ const MODULES = [
     label: 'Approvals',
     to: '/engineer/approvals',
     Icon: CheckCircle2
+  },
+  {
+    label: 'Tech Operations',
+    to: '/admin/tech-operations',
+    Icon: Wrench
   }
 ] as const;
 
 export default function AdminHomePage() {
-  const [open, setOpen] = useState(false);
   const navigate = useNavigate();
 
   return (
@@ -46,17 +47,9 @@ export default function AdminHomePage() {
               className={tileClass}
             >
               <Icon className="h-10 w-10" aria-hidden="true" />
-              <span className="text-[10px] font-semibold uppercase tracking-wide">{label}</span>
+              <span className="px-1 text-center text-[10px] font-semibold uppercase tracking-wide">{label}</span>
             </button>
           ))}
-          <button type="button" className={tileClass} aria-expanded={open} aria-controls="tech-operations"
-            onClick={() => setOpen(previous => !previous)}>
-            <Wrench className="h-10 w-10" aria-hidden="true" />
-            <span className="text-[10px] font-semibold uppercase tracking-wide">Tech Operations</span>
-          </button>
-      </div>
-      <div id="tech-operations" hidden={!open} className="w-full max-w-3xl">
-        {open && <TechOperationsPanel />}
       </div>
     </div>
   );
