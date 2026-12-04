@@ -6,6 +6,8 @@ export function roleHome(role: Role): string {
       return '/sales/crm';
     case 'purchasing':
       return '/purchasing/purchase-requests';
+    case 'inventory':
+      return '/inventory';
     case 'engineer':
       // The approval dashboard is the whole of this role's app.
       return '/engineer/approvals';

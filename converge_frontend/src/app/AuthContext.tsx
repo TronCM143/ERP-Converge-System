@@ -13,7 +13,7 @@ import {
    nothing else. Kept distinct from 'admin' so approval authority and system
    administration are separate, and so approval notifications can target a role
    by name (UserNotification.TargetRole). */
-export type Role = 'quotation' | 'purchasing' | 'admin' | 'engineer';
+export type Role = 'quotation' | 'purchasing' | 'inventory' | 'admin' | 'engineer';
 
 interface AuthState {
   token: string | null;

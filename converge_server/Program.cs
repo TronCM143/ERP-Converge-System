@@ -164,6 +164,10 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IPurchaseRequestService, converge_server.Services.PurchaseRequestService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IBillOfMaterialService, converge_server.Services.BillOfMaterial.BillOfMaterialService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IPurchaseOrderService, converge_server.Services.PurchaseOrders.PurchaseOrderService>();
+// Odoo-style Purchase: RFQ/PO documents, vendor bills, and the chatter beside them.
+builder.Services.AddScoped<converge_server.Services.Interfaces.IPurchaseOrderPdfService, converge_server.Services.PurchaseOrders.PurchaseOrderPdfService>();
+builder.Services.AddScoped<converge_server.Services.Interfaces.IVendorBillService, converge_server.Services.PurchaseOrders.VendorBillService>();
+builder.Services.AddScoped<converge_server.Services.Interfaces.IChatterService, converge_server.Services.Chatter.ChatterService>();
 builder.Services.AddSingleton<converge_server.Services.Interfaces.IPurchaseRequestPdfService, converge_server.Services.PurchaseRequests.PurchaseRequestPdfService>();
 builder.Services.AddScoped<IAuthService, converge_server.Services.Auth.AuthService>();
 builder.Services.AddScoped<IQuotationService, converge_server.Services.Quotations.QuotationService>();
@@ -172,6 +176,10 @@ builder.Services.AddScoped<converge_server.Services.Interfaces.IQuotationGenerat
 builder.Services.AddScoped<converge_server.Services.Interfaces.IQuoteApprovalService, converge_server.Services.Quotations.QuoteApprovalService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IInvoiceService, converge_server.Services.Invoicing.InvoiceService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IClientService, converge_server.Services.Clients.ClientService>();
+builder.Services.AddScoped<converge_server.Services.Interfaces.IFollowUpService, converge_server.Services.Sales.FollowUpService>();
+// Project list exports (styled Excel / PDF) and the slide-deck sales report.
+builder.Services.AddScoped<converge_server.Services.Reports.SalesReportService>();
+builder.Services.AddScoped<converge_server.Services.Interfaces.ISalesOrderService, converge_server.Services.Sales.SalesOrderService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IAuditService, converge_server.Services.Audit.AuditService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.INotificationRecipientService, converge_server.Services.Notifications.NotificationRecipientService>();
 // Email: Gmail (via the OAuth connection above) when explicitly selected,
@@ -217,6 +225,8 @@ builder.Services.AddHostedService<converge_server.Services.Products.ProductImage
 // Chases approval requests left pending past the configured limit. Does nothing
 // until an admin sets quote.approval.escalationHours.
 builder.Services.AddHostedService<converge_server.Services.Quotations.ApprovalEscalationWorker>();
+// Follow-up due reminders and quotation expiry warnings for the sales team.
+builder.Services.AddHostedService<converge_server.Services.Sales.SalesReminderWorker>();
 builder.Services.AddHttpClient<converge_server.Services.Interfaces.IProductSuggestionSearchService, converge_server.Services.Products.GoogleProductSuggestionSearchService>();
 builder.Services.AddHttpClient<converge_server.Services.Products.ProductService>();
 builder.Services.AddScoped<converge_server.Services.Interfaces.IProductService, converge_server.Services.Products.ProductService>();
@@ -312,6 +322,19 @@ using (var scope = app.Services.CreateScope())
                 Username = "purchasing",
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(purchasingPassword),
                 Role = "purchasing",
+                CreatedAt = DateTime.UtcNow
+            });
+            context.SaveChanges();
+        }
+
+        if (!context.Users.Any(u => u.Username == "inventory"))
+        {
+            var inventoryPassword = builder.Configuration["SeedUsers:InventoryPassword"]!;
+            context.Users.Add(new User
+            {
+                Username = "inventory",
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(inventoryPassword),
+                Role = "inventory",
                 CreatedAt = DateTime.UtcNow
             });
             context.SaveChanges();

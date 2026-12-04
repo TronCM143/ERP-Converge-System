@@ -83,6 +83,7 @@ export default function SalesTrendChart({ refreshToken = 0 }: { refreshToken?: n
      number. Ticks are the max, its half and zero; more would not fit legibly. */
   const maxValue = chartData.reduce((max, d) => Math.max(max, d.Won, d.Lost), 0);
   const hasValues = maxValue > 0;
+  const chartMax = hasValues ? maxValue * 1.15 : 0;
   const ticks = hasValues ? [0, maxValue / 2, maxValue] : [0];
 
   return (
@@ -115,7 +116,7 @@ export default function SalesTrendChart({ refreshToken = 0 }: { refreshToken?: n
                 // An all-zero year would collapse the domain to [0,0] and take
                 // the bars' baseline with it, so it falls back to recharts' own
                 // scaling until there is something to measure.
-                domain={hasValues ? [0, maxValue] : undefined}
+                domain={hasValues ? [0, chartMax] : undefined}
                 ticks={hasValues ? ticks : undefined}
                 tickFormatter={compactPeso}
               />

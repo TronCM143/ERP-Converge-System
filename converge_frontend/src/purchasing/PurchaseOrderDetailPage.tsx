@@ -5,9 +5,10 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, MoreVertical, Paperclip, Pencil
 import { apiFetch } from '../shared/api';
 import { formatProductName } from '../shared/formatProductName';
 import EmailRecipientPickerDialog, { EmailCandidate } from '../shared/EmailRecipientPickerDialog';
+import PdfPreview from '../shared/PdfPreview';
 import {
   BOMItem,
-  ITEM_STATUSES,
+  SOURCING_STATUSES,
   ItemSortColumn,
   NotificationRecipient,
   PURCHASE_REQUEST_COMPLETED_TYPE,
@@ -46,6 +47,9 @@ export default function PurchaseOrderDetailPage() {
   /* The whole BOM item, not just its URL: the viewer now carries Replace and
      Remove, and both need the item to act on. */
   const [evidenceViewerItem, setEvidenceViewerItem] = useState<BOMItem | null>(null);
+  // PR whose PDF is being previewed. The download icon opens the preview; the
+  // file is saved only from the preview's own Download button.
+  const [pdfPreviewPr, setPdfPreviewPr] = useState<PurchaseRequest | null>(null);
   /* Item whose attachment is awaiting a delete confirmation. Removing the proof
      of a transaction deletes the file from the server as well as unlinking it —
      there is no undo — so it asks first. */
@@ -127,13 +131,68 @@ export default function PurchaseOrderDetailPage() {
 
   // Derived
   const selectedPr = purchaseRequests.find((pr) => pr.id === purchaseRequestId) ?? null;
+
+  /* The purchase orders this request turned into once approved (one per
+     vendor), linked from the header so purchasing can go straight on to
+     sending, receiving and billing them. */
+  const [linkedOrders, setLinkedOrders] = useState<{ id: string; poNumber: string; vendorName: string | null; status: string }[]>([]);
+  useEffect(() => {
+    if (!purchaseRequestId || selectedPr?.status !== 'Ordered') {
+      setLinkedOrders([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await apiFetch(`/api/purchase-orders?purchaseRequestId=${purchaseRequestId}`);
+        if (res.ok) setLinkedOrders(await res.json());
+      } catch {
+        /* the badge still says it was ordered */
+      }
+    })();
+  }, [purchaseRequestId, selectedPr?.status]);
   const selectedBom = selectedPr?.billOfMaterial ?? null;
+  // Waiting on engineer/admin sign-off: the BOM is frozen (the server refuses
+  // edits too) and there is nothing to submit until it's decided.
+  const isAwaitingApproval = selectedPr?.approvalState === 'Pending';
+  /* Approved: the lines are on purchase orders now. Quantities, prices,
+     vendors and dates are changed there; the server refuses them here. */
+  const isOrdered = selectedPr?.status === 'Ordered';
+  // Approval makes one purchase order per vendor, so every bought line needs one.
+  const missingSupplier = (selectedBom?.items ?? []).filter(
+    (i) => i.status !== 'Cancelled' && !i.supplierId && !(i.supplier ?? '').trim()
+  );
+  // Lines of an ordered request that are on no live order (e.g. it was cancelled).
+  const openLines = isOrdered ? (selectedBom?.items ?? []).filter((i) => i.status !== 'Cancelled' && !i.purchaseOrderId) : [];
+  const [isCreatingRfq, setIsCreatingRfq] = useState(false);
   const canSubmit = Boolean(
     selectedBom &&
       selectedBom.items.length > 0 &&
       selectedBom.items.every((i) => i.status === 'Ready' || i.status === 'Cancelled') &&
-      selectedPr?.status !== 'Ordered'
+      missingSupplier.length === 0 &&
+      selectedPr?.status !== 'Ordered' &&
+      !isAwaitingApproval
   );
+
+  const createRfqForOpenLines = async () => {
+    if (!selectedPr) return;
+    setIsCreatingRfq(true);
+    try {
+      const res = await apiFetch(`/api/purchase-orders/from-request/${selectedPr.id}`, { method: 'POST' });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error || 'Could not create the RFQ.');
+      const created: { id: string; poNumber: string }[] = body ?? [];
+      if (created.length === 1) {
+        navigate(`/purchasing/purchase-orders/${created[0].id}`);
+      } else {
+        setSuccessMessage(`${created.map((c) => c.poNumber).join(', ')} created`);
+        await refresh();
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not create the RFQ.');
+    } finally {
+      setIsCreatingRfq(false);
+    }
+  };
 
   // ----- Persistence -----
   const persistBomItem = async (
@@ -322,30 +381,8 @@ export default function PurchaseOrderDetailPage() {
     }
   };
 
-  // ----- Submit (completes the BOM, auto-creates the Product Order, emails the PDF) -----
-  // Downloads a PDF snapshot of the request as it stands right now.
-  const handleDownloadPdf = async (pr: PurchaseRequest) => {
-    try {
-      const res = await apiFetch(`/api/purchase-requests/${pr.id}/pdf`);
-      if (!res.ok) {
-        setErrorMessage('Failed to generate PDF.');
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${pr.prNumber}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Error downloading PDF:', err);
-      setErrorMessage('Failed to generate PDF.');
-    }
-  };
-
+  // ----- Submit: sends the request for purchase-order approval. The PO is created
+  // (and the PDF emailed to the recipients picked here) when it's approved. -----
   const performSubmit = async (emails: string[]) => {
     if (!selectedPr) return;
     try {
@@ -360,11 +397,9 @@ export default function PurchaseOrderDetailPage() {
         // The request is saved either way; only the email can fail. Saying
         // "email sent" unconditionally is how a failed send went unnoticed.
         if (result.emailError) {
-          setErrorMessage(`Request submitted, but the email could not be sent: ${result.emailError}`);
+          setErrorMessage(`Sent for approval, but the email could not be sent: ${result.emailError}`);
         } else {
-          setSuccessMessage(
-            emails.length > 0 ? `Request submitted — email sent to ${emails.length} recipient(s).` : 'Request submitted.'
-          );
+          setSuccessMessage('Sent for approval. The purchase order is created once it is approved.');
         }
         await refresh();
       } else {
@@ -474,7 +509,7 @@ export default function PurchaseOrderDetailPage() {
   };
 
   return (
-    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col">
+    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col pt-[2.5vh]">
       {/* Toasts */}
       <div className="toast-container" aria-live="polite" aria-atomic="true">
         {errorMessage && (
@@ -508,6 +543,26 @@ export default function PurchaseOrderDetailPage() {
 
         {/* Status then download, both pinned to the far right by this spacer. */}
         <div className="ml-auto flex items-center gap-3">
+          {linkedOrders.length > 0 && (
+            <span className="flex flex-wrap items-center gap-1.5 text-[12px] text-zinc-500">
+              Purchase orders:
+              {linkedOrders.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => navigate(`/purchasing/purchase-orders/${o.id}`)}
+                  title={`${o.vendorName ?? 'No vendor yet'}${o.status === 'Cancelled' ? ' · cancelled' : ''}`}
+                  className={`border px-2 py-0.5 font-semibold ${
+                    o.status === 'Cancelled'
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-500 line-through'
+                      : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                  }`}
+                >
+                  {o.poNumber}
+                </button>
+              ))}
+            </span>
+          )}
           {selectedPr?.status === 'Ordered' && (
             <span className="px-3 py-1 bg-emerald-600 text-white rounded-md font-semibold text-[13px]">
               ✓ Product Ordered
@@ -516,10 +571,10 @@ export default function PurchaseOrderDetailPage() {
           {selectedPr && (
             <button
               type="button"
-              title="Download PDF"
-              aria-label="Download PDF"
+              title="Preview & download PDF"
+              aria-label="Preview and download PDF"
               className="text-zinc-400 hover:text-zinc-100 transition-colors flex items-center justify-center"
-              onClick={() => handleDownloadPdf(selectedPr)}
+              onClick={() => setPdfPreviewPr(selectedPr)}
             >
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
@@ -557,9 +612,12 @@ export default function PurchaseOrderDetailPage() {
               <div className="flex flex-col gap-y-1.5 text-[14px]">
                 <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">PR Number:</span> <span className="text-zinc-100 font-semibold">{selectedPr.prNumber}</span></div>
                 <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Client:</span> <span className="text-zinc-100">{selectedPr.clientName}</span></div>
+                {selectedPr.projectName && (
+                  <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Project:</span> <span className="text-zinc-100">{selectedPr.projectName}</span></div>
+                )}
                 <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Address:</span> <span className="text-zinc-300">{selectedPr.shippingAddress}</span></div>
                 <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Requested:</span> <span className="text-zinc-300">{dateTimeFmt(selectedPr.requestDate)}</span></div>
-                <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Status:</span> <span className="text-zinc-300">{selectedBom ? `${selectedBom.bomNumber} — ${selectedBom.status}` : selectedPr.status}</span></div>
+                <div className="grid grid-cols-[100px_1fr]"><span className="text-zinc-500">Status:</span> <span className="text-zinc-300" title={selectedBom?.bomNumber}>{selectedBom ? selectedBom.status : selectedPr.status}</span></div>
               </div>
 
               {/* Top-aligned in the right-hand corner: the totals and the control
@@ -601,7 +659,11 @@ export default function PurchaseOrderDetailPage() {
                     disabled={!canSubmit || isLoading}
                     onClick={() => void handleSubmitClick()}
                   >
-                    Submit Request
+                    {isAwaitingApproval
+                      ? 'Awaiting approval'
+                      : selectedPr.approvalState === 'Rejected'
+                        ? 'Resubmit for approval'
+                        : 'Submit for approval'}
                   </button>
                 ) : (
                   // BOM creation is automatic now (see the auto-create effect above) -
@@ -610,8 +672,39 @@ export default function PurchaseOrderDetailPage() {
                     {isAutoCreatingBom ? 'Preparing BOM…' : ''}
                   </div>
                 )}
+                {!isOrdered && !isAwaitingApproval && missingSupplier.length > 0 && (
+                  <p className="mt-1 w-[210px] text-[12px] text-amber-700">
+                    Choose a supplier for {missingSupplier.length} line{missingSupplier.length === 1 ? '' : 's'} — approval makes one purchase order per supplier.
+                  </p>
+                )}
               </div>
             </div>
+
+            {/* Purchase-order approval state. */}
+            {selectedPr.approvalState === 'Pending' && (
+              <div className="mt-3 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[13px] text-amber-800">
+                <span className="font-semibold">Waiting for approval</span>
+                {' — sent by '}
+                {selectedPr.approvalRequestedBy ?? 'purchasing'}
+                {selectedPr.approvalRequestedAt ? ` (${dateTimeFmt(selectedPr.approvalRequestedAt)})` : ''}
+                {selectedPr.approvalAmount != null ? ` · ${peso(selectedPr.approvalAmount)}` : ''}. Items are locked until an
+                engineer or admin decides.
+              </div>
+            )}
+            {selectedPr.approvalState === 'Rejected' && (
+              <div className="mt-3 border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[13px] text-rose-700">
+                <span className="font-semibold">Not approved</span>
+                {selectedPr.approvalDecidedBy ? ` by ${selectedPr.approvalDecidedBy}` : ''}
+                {selectedPr.approvalNote ? ` — ${selectedPr.approvalNote}` : ''}. Fix it and resubmit for approval.
+              </div>
+            )}
+            {selectedPr.approvalState === 'Approved' && selectedPr.approvalDecidedBy && (
+              <p className="mt-2 text-[12px] text-emerald-700">
+                Approved by {selectedPr.approvalDecidedBy}
+                {selectedPr.approvalDecidedAt ? ` (${dateTimeFmt(selectedPr.approvalDecidedAt)})` : ''}
+                {selectedPr.approvalNote ? ` — ${selectedPr.approvalNote}` : ''}
+              </p>
+            )}
 
             {/* Notes + attachment grouped but unboxed — the label alone carries
                 the grouping, so this region stays quieter than the bordered
@@ -636,7 +729,17 @@ export default function PurchaseOrderDetailPage() {
 />
 
               {/* Whole-request attachment (PDF only) */}
-              <div className="mt-3">
+              <div className="mt-3 flex items-center gap-4">
+                {selectedPr.attachmentPdfUrl && (
+                  <a
+                    href={selectedPr.attachmentPdfUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[13px] font-medium text-blue-600 hover:text-blue-700 transition-colors"
+                  >
+                    View attachment
+                  </a>
+                )}
                 <button
                   type="button"
                   className="text-[13px] font-medium text-zinc-200 hover:text-zinc-100 transition-colors disabled:opacity-50"
@@ -663,6 +766,34 @@ export default function PurchaseOrderDetailPage() {
                 rows and competed with the figures. Blurring what is behind it
                 keeps that colour present but out of focus, which is what lets
                 the numbers read cleanly. */}
+            {/* Ordered: the purchase orders run it from here. Lines whose order
+                was cancelled can be put on a new RFQ. */}
+            {isOrdered && (
+              <div className="mb-3 flex flex-wrap items-center gap-3 border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] text-blue-800">
+                <span className="min-w-0 flex-1">
+                  Ordered — quantities, prices, suppliers and dates now live on the purchase orders; receiving there marks these lines Received.
+                  Notes and proof attachments can still be added here.
+                </span>
+                {openLines.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isCreatingRfq}
+                    onClick={() => void createRfqForOpenLines()}
+                    className="shrink-0 border border-orange-500 bg-orange-500 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-white hover:bg-orange-600 disabled:opacity-50"
+                    title="Put the lines that are on no purchase order onto new RFQs, one per supplier"
+                  >
+                    {isCreatingRfq ? 'Creating…' : `Create RFQ for ${openLines.length} line${openLines.length === 1 ? '' : 's'}`}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* A disabled fieldset switches off every input, select and button
+                in the table at once while the request awaits approval. */}
+            <fieldset
+              disabled={isAwaitingApproval}
+              className={`m-0 min-w-0 border-0 p-0 ${isAwaitingApproval ? 'opacity-70' : ''}`}
+            >
             <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/55 backdrop-blur-xl shadow-[0_1px_3px_rgba(27,47,76,0.06)]">
               <table className="w-full text-[16px]">
                 <thead>
@@ -730,6 +861,7 @@ export default function PurchaseOrderDetailPage() {
                                     list="bom-supplier-list"
                                     className="w-full bg-transparent text-xs italic text-zinc-400 placeholder-zinc-500 focus:outline-none"
                                     placeholder="Supplier Name:"
+                                    disabled={isOrdered}
                                     defaultValue={item.supplier ?? ''}
                                     onBlur={(e) => {
                                       const next = e.target.value.trim();
@@ -755,6 +887,7 @@ export default function PurchaseOrderDetailPage() {
                                     type="text"
                                     className="w-full bg-transparent text-xs italic text-zinc-400 placeholder-zinc-500 focus:outline-none"
                                     placeholder="Address/Store:"
+                                    disabled={isOrdered}
                                     defaultValue={item.supplierAddress ?? ''}
                                     onBlur={(e) => {
                                       const next = e.target.value.trim();
@@ -791,6 +924,7 @@ export default function PurchaseOrderDetailPage() {
                                 min={1}
                                 step={1}
                                 defaultValue={item.requiredQuantity}
+                                disabled={isOrdered}
                                 className="w-14 px-1 py-1 bg-transparent text-zinc-50 text-[13px] text-right focus:outline-none focus:bg-zinc-900/40 rounded"
                                 onBlur={(e) => {
                                   const next = Math.max(1, parseInt(e.target.value, 10) || 1);
@@ -807,6 +941,7 @@ export default function PurchaseOrderDetailPage() {
                                 min={0}
                                 step="0.01"
                                 defaultValue={item.price ?? ''}
+                                disabled={isOrdered}
                                 placeholder="—"
                                 className="w-24 px-1 py-1 bg-transparent text-zinc-50 text-[13px] text-right placeholder-zinc-600 focus:outline-none focus:bg-zinc-900/40 rounded"
                                 onBlur={(e) => {
@@ -832,6 +967,7 @@ export default function PurchaseOrderDetailPage() {
                                 min={0}
                                 step={1}
                                 defaultValue={item.discountAmount ?? 0}
+                                disabled={isOrdered}
                                 className="w-20 px-1 py-1 bg-transparent text-zinc-50 text-[13px] text-right focus:outline-none focus:bg-zinc-900/40 rounded"
                                 onBlur={(e) => {
                                   const next = Math.max(0, parseFloat(e.target.value) || 0);
@@ -841,13 +977,14 @@ export default function PurchaseOrderDetailPage() {
                                 }}
                               />
                             </td>
-                            <td className="px-3 py-2 border-l border-zinc-800/60">
+                            <td className="px-3 py-2 border-l border-zinc-800/60 whitespace-nowrap">
                               <input
                                 type="number"
                                 min={0}
                                 max={100}
                                 step={1}
                                 defaultValue={item.taxPercent ?? 0}
+                                disabled={isOrdered}
                                 className="w-14 px-1 py-1 bg-transparent text-zinc-50 text-[13px] text-right focus:outline-none focus:bg-zinc-900/40 rounded"
                                 onBlur={(e) => {
                                   const next = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
@@ -856,7 +993,7 @@ export default function PurchaseOrderDetailPage() {
                                   }
                                 }}
                               />
-                              <span className="text-zinc-500 text-[11px]">%</span>
+                              <span className="text-zinc-500 text-[11px] ml-0.5">%</span>
                             </td>
                             <td className="px-3 py-2 border-l border-zinc-800/60 text-zinc-100 font-semibold whitespace-nowrap text-right">
                               {item.price != null ? peso(bomLineTotal(item)) : <span className="text-zinc-600">—</span>}
@@ -866,6 +1003,8 @@ export default function PurchaseOrderDetailPage() {
                                 type="date"
                                 className={borderlessInputCls}
                                 value={item.orderDate ? item.orderDate.split('T')[0] : ''}
+                                disabled={isOrdered}
+                                title={isOrdered ? 'Set by the purchase order (confirmation date)' : undefined}
                                 onChange={(e) => persistBomItem(item, { orderDate: e.target.value || null })}
                               />
                             </td>
@@ -874,19 +1013,56 @@ export default function PurchaseOrderDetailPage() {
                                 type="date"
                                 className={borderlessInputCls}
                                 value={item.deliveryDate ? item.deliveryDate.split('T')[0] : ''}
+                                disabled={isOrdered}
+                                title={isOrdered ? "Follows the purchase order's expected arrival" : 'Planned delivery — becomes the purchase order\'s expected arrival'}
                                 onChange={(e) => persistBomItem(item, { deliveryDate: e.target.value || null })}
                               />
                             </td>
                             <td className="px-3 py-2 border-l border-zinc-800/60">
-                              <select
-                                className={borderlessInputCls}
-                                value={item.status}
-                                onChange={(e) => persistBomItem(item, { status: e.target.value })}
-                              >
-                                {ITEM_STATUSES.map((s) => (
-                                  <option key={s} value={s} className="bg-zinc-800 text-zinc-50">{s}</option>
-                                ))}
-                              </select>
+                              {isOrdered || item.status === 'Ordered' || item.status === 'Received' ? (
+                                /* Set by the purchase order: Ordered while it is
+                                   on a confirmed order, Received once it all
+                                   arrived. The PO number opens the order. */
+                                <div className="whitespace-nowrap text-[13px]">
+                                  <span
+                                    className={
+                                      item.status === 'Received'
+                                        ? 'font-semibold text-emerald-600'
+                                        : item.status === 'Ordered'
+                                          ? 'font-semibold text-blue-600'
+                                          : item.status === 'Cancelled'
+                                            ? 'text-zinc-500'
+                                            : 'text-amber-700'
+                                    }
+                                  >
+                                    {item.status === 'Ready' && isOrdered ? 'Not ordered' : item.status}
+                                  </span>
+                                  {item.poNumber && (
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/purchasing/purchase-orders/${item.purchaseOrderId}`)}
+                                      className="block text-[11px] text-blue-600 hover:underline"
+                                      title={item.poStatus === 'RFQ' || item.poStatus === 'RFQSent' ? 'On an RFQ, not confirmed yet' : 'Open the purchase order'}
+                                    >
+                                      {item.poNumber}
+                                      {item.quantityOrdered != null && item.status !== 'Received'
+                                        ? ` · ${item.quantityReceived ?? 0}/${item.quantityOrdered} rcvd`
+                                        : ''}
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <select
+                                  className={borderlessInputCls}
+                                  value={item.status}
+                                  onChange={(e) => persistBomItem(item, { status: e.target.value })}
+                                  title="Ready = supplier and price chosen. Ordered and Received come from the purchase order."
+                                >
+                                  {[...SOURCING_STATUSES, ...(SOURCING_STATUSES.includes(item.status) ? [] : [item.status])].map((s) => (
+                                    <option key={s} value={s} className="bg-zinc-800 text-zinc-50">{s}</option>
+                                  ))}
+                                </select>
+                              )}
                             </td>
                             {/* Attached file shows as a thumbnail; Replace and
                                 Remove have moved into the viewer that opens on
@@ -945,7 +1121,8 @@ export default function PurchaseOrderDetailPage() {
                                   title="Actions"
                                   aria-label="Actions"
                                   aria-expanded={actionsMenu?.itemId === item.id}
-                                  className="text-zinc-400 hover:text-zinc-100 transition-colors"
+                                  disabled={isOrdered}
+                                  className="text-zinc-400 hover:text-zinc-100 transition-colors disabled:opacity-30"
                                   onClick={(e) => toggleActionsMenu(item.id, e)}
                                 >
                                   <MoreVertical className="h-4 w-4" />
@@ -984,6 +1161,7 @@ export default function PurchaseOrderDetailPage() {
                 </tbody>
               </table>
             </div>
+            </fieldset>
           </div>
         )}
       </div>
@@ -992,11 +1170,12 @@ export default function PurchaseOrderDetailPage() {
       {submitDialogCandidates && selectedPr && (
         <EmailRecipientPickerDialog
           icon={<span style={{ fontSize: '16px' }}>📦</span>}
-          title={`Submit ${selectedPr.prNumber}`}
+          // Recipients get the PDF once the request is approved and the PO exists.
+          title={`Send ${selectedPr.prNumber} for approval`}
           candidates={submitDialogCandidates}
           cancelLabel="Cancel"
-          skipLabel="Skip Email"
-          confirmLabel="Submit & Send"
+          skipLabel="No email"
+          confirmLabel="Send for approval"
           onConfirm={handleSubmitConfirm}
           onSkip={handleSubmitSkip}
           onCancel={() => setSubmitDialogCandidates(null)}
@@ -1175,6 +1354,17 @@ export default function PurchaseOrderDetailPage() {
               </p>
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {pdfPreviewPr && (
+          <PdfPreview
+            src={`/api/purchase-requests/${pdfPreviewPr.id}/pdf`}
+            fileName={`${pdfPreviewPr.prNumber}.pdf`}
+            title={`Preview — ${pdfPreviewPr.prNumber}`}
+            emphasizeDownload
+            onClose={() => setPdfPreviewPr(null)}
+          />
         )}
       </AnimatePresence>
     </div>

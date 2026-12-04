@@ -9,7 +9,9 @@ namespace converge_server.Models.Entities
         WonApproval = 1,
         PurchaseRequestCompleted = 2,
         // A quotation is waiting on engineer sign-off.
-        QuotationApproval = 3
+        QuotationApproval = 3,
+        // A purchase request is waiting on engineer/admin sign-off to become a PO.
+        PurchaseOrderApproval = 4
     }
 
     public class NotificationRecipient

@@ -129,13 +129,28 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   return response;
 }
 
+/* The human-readable reason from an error response body. Our controllers send
+   { error }, but model validation sends ASP.NET's ValidationProblemDetails —
+   { title: "One or more validation errors occurred.", errors: { Field: [msg] } }
+   — whose title says nothing useful; the first field message is what to show. */
+export function apiErrorMessage(body: unknown, fallback: string): string {
+  if (!body || typeof body !== 'object') return fallback;
+  const b = body as { error?: string; title?: string; errors?: Record<string, string[] | string> };
+  if (b.error) return b.error;
+  if (b.errors) {
+    const first = Object.values(b.errors).flat().find(Boolean);
+    if (first) return first;
+  }
+  return b.title || fallback;
+}
+
 export async function apiJson<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await apiFetch(path, options);
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
       const body = await response.json();
-      message = body.error || body.title || message;
+      message = apiErrorMessage(body, message);
     } catch {
       // ignore body parse failure
     }

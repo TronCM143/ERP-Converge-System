@@ -1,111 +1,127 @@
-.history-timeline {
-  list-style: none;
-  padding: 0;
-  margin: 0;
+/* Change history as a three-column list: date | changes | person.
+
+   One grid template for the header and every row, so the columns line up. The
+   middle column takes the slack and wraps; date and person are fixed narrow
+   tracks that never overlap it (long usernames truncate). */
+.history-table {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  border: 1px solid #ccd6e6;
+  background: #ffffff;
+}
+
+.history-table__head,
+.history-table__row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 84px;
+  column-gap: 12px;
+  padding: 8px 12px;
+}
+
+.history-table__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #3a598f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.history-table__who-head {
+  text-align: right;
+}
+
+.history-table__row {
+  border-top: 1px solid #dde5f0;
+  align-items: start;
+}
+
+.history-table__row:nth-child(even) {
+  background: #f2f6fb;
+}
+
+.history-table__when {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1b2f4c;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-table__when small {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: #64788f;
+}
+
+.history-table__what {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #2b446b;
+}
+
+.history-table__what strong {
+  font-weight: 700;
+  color: #1b2f4c;
+}
+
+/* Each change on its own line, with a small marker so a list of five changes
+   reads as five things. */
+.history-table__line {
+  position: relative;
+  padding-left: 10px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-table__line::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 4px;
+  height: 4px;
+  background: #9aabc4;
+}
+
+.history-table__line--note {
+  font-style: italic;
+  color: #64788f;
+}
+
+.history-table__line--note::before {
+  display: none;
+}
+
+.history-table__row--muted .history-table__what strong {
+  color: #5b7196;
+}
+
+.history-table__who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1b2f4c;
 }
 
 .history-timeline__loading,
 .history-timeline__empty {
-  padding: 16px;
+  padding: 18px;
   text-align: center;
-  color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   font-style: italic;
-}
-
-.history-timeline__entry {
-  display: flex;
-  gap: 12px;
-  padding: 12px;
-  border-left: 2px solid var(--border);
-  background: var(--subtle-bg, #f5f8fc);
-  border-radius: 0;
-}
-
-.history-timeline__dot {
-  flex-shrink: 0;
-  width: 8px;
-  height: 8px;
-  margin-top: 6px;
-  border-radius: 0;
-  background: #9aabc4;
-}
-
-.history-timeline__content {
-  flex: 1;
-  min-width: 0;
-}
-
-.history-timeline__header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  font-size: 13px;
-  margin-bottom: 4px;
-}
-
-.history-timeline__action {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.history-timeline__by {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.history-timeline__time {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.history-timeline__details {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text);
-  padding: 0;
-}
-
-.history-timeline__values {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.history-timeline__toggle {
-  all: unset;
-  font-size: 12px;
-  color: var(--primary);
-  cursor: pointer;
-  padding: 0;
-  text-align: left;
-}
-
-.history-timeline__toggle:hover {
-  text-decoration: underline;
-}
-
-.history-timeline__diff {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  padding: 8px;
-  background: rgba(27, 47, 76, 0.009);
-  border-radius: 0;
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-  overflow-x: auto;
-}
-
-.history-timeline__old {
-  color: #b91c1c;
-}
-
-.history-timeline__new {
-  color: #166534;
+  color: #5b7196;
 }

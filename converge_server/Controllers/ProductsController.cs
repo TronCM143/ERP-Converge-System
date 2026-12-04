@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace converge_server.Controllers
 {
-    // Inventory: any authenticated role can view; only sales (quotation) and admin can modify.
+    // Inventory: authenticated roles can view; product-master edits stay with sales/admin.
     [ApiController]
     [Route("api/products")]
     [Authorize]
@@ -186,7 +186,7 @@ namespace converge_server.Controllers
         // be able to log it, not just Sales/Admin (unlike the product-detail
         // edits above, which stay restricted).
         [HttpPost("{productId:int}/inventory-transactions")]
-        [Authorize(Roles = "quotation,purchasing,admin")]
+        [Authorize(Roles = "quotation,purchasing,inventory,admin")]
         public async Task<IActionResult> AdjustStock(int productId, [FromBody] AdjustStockDto dto)
         {
             if (!ModelState.IsValid)

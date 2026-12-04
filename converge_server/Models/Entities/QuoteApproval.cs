@@ -59,6 +59,42 @@ namespace converge_server.Models.Entities
            an approver texted every ten minutes stops reading the texts. */
         public DateTime? EscalatedAt { get; set; }
 
+        /* Flagged by sales in the Endorsed dialog ("this one is urgent"). Sorts
+           first on the approval dashboard and is called out in the SMS, email
+           and in-app notification, so the approver sees it before the queue. */
+        public bool IsPriority { get; set; }
+
+        /* What the approval is FOR. "Endorse" = sales asked to endorse the quote
+           (the Endorse button on a project in RFQ / Quote, or the CRM's Endorsed
+           dialog); approving it moves the client to Endorsed. "Move" = a card
+           move on the CRM board that sales sent for approval instead of making
+           it (the move dialog's "Needs admin approval"); approving it makes the
+           move described by the Target* fields below. Null = the Nego / Review
+           gate, where approving moves the client to Proposal. */
+        [MaxLength(20)]
+        public string? Purpose { get; set; }
+
+        /* Purpose "Move" only: the board stage (ClientStage name) the card goes
+           to once approved, the milestone date to record there (a sub-column of
+           an expanded group), and the later milestones of that group to clear
+           (a backward move), comma-separated. Names are whitelisted against
+           ClientService.MilestoneLabels when submitted. */
+        [MaxLength(30)]
+        public string? TargetStage { get; set; }
+
+        [MaxLength(60)]
+        public string? TargetMilestone { get; set; }
+
+        [MaxLength(400)]
+        public string? ClearMilestones { get; set; }
+
+        /* Purpose "Move" only: the quotation's own ApprovalState before this
+           request set it to Pending, put back once the move is decided. A move
+           approval is about the card, not the quote — leaving the quotation at
+           Approved would make a later endorsement look already approved, and
+           leaving it at Rejected would block the Nego / Review gate. */
+        public QuotationApprovalState? PreviousApprovalState { get; set; }
+
         // Required by the API when rejecting — sales cannot act on "no".
         [MaxLength(1000)]
         public string? RejectionReason { get; set; }

@@ -66,20 +66,26 @@ export function useNotificationHub(enabled: boolean) {
       );
     });
 
-    connection.start().catch((err) => {
-      // In dev, React StrictMode mounts this effect twice; the cleanup aborts
-      // the first negotiation and the retry connects fine — that transient
-      // abort isn't a real failure, so don't shout about it.
-      const aborted =
-        err?.name === 'AbortError' || /stopped during negotiation|abort/i.test(err?.message ?? '');
-      if (!aborted) {
-        console.error('SignalR connection failed:', err);
-      }
-    });
+    // Started a tick later: in dev, React StrictMode mounts this effect twice
+    // and cleans up the first mount synchronously, so its start is cancelled
+    // here instead of being aborted mid-negotiation (which SignalR's own logger
+    // reports as a console error on every page load).
+    const startTimer = window.setTimeout(() => {
+      connection.start().catch((err) => {
+        // Leaving the page (or logging out) mid-negotiation aborts the start;
+        // that isn't a real failure, so don't shout about it.
+        const aborted =
+          err?.name === 'AbortError' || /stopped during negotiation|abort/i.test(err?.message ?? '');
+        if (!aborted) {
+          console.error('SignalR connection failed:', err);
+        }
+      });
+    }, 0);
 
     connectionRef.current = connection;
 
     return () => {
+      window.clearTimeout(startTimer);
       connection.stop();
       connectionRef.current = null;
     };

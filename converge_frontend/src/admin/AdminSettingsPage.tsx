@@ -46,6 +46,37 @@ export default function AdminSettingsPage() {
   const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
   const [savingMe, setSavingMe] = useState(false);
   const [meFlash, setMeFlash] = useState<{ message: string; error: boolean } | null>(null);
+  const [salesSettings, setSalesSettings] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('converge_sales_settings') ?? '{}');
+      return {
+        defaultView: saved.defaultView ?? 'Pipeline',
+        defaultQuotations: saved.defaultQuotations ?? 'My quotations',
+        reminderDays: saved.reminderDays ?? '7',
+        quotationApproval: saved.quotationApproval ?? true,
+        quotationRejection: saved.quotationRejection ?? true,
+        proposalApproval: saved.proposalApproval ?? true,
+        customerActivity: saved.customerActivity ?? false
+      };
+    } catch {
+      return {
+        defaultView: 'Pipeline',
+        defaultQuotations: 'My quotations',
+        reminderDays: '7',
+        quotationApproval: true,
+        quotationRejection: true,
+        proposalApproval: true,
+        customerActivity: false
+      };
+    }
+  });
+  const [salesFlash, setSalesFlash] = useState<string | null>(null);
+
+  const saveSalesSettings = () => {
+    localStorage.setItem('converge_sales_settings', JSON.stringify(salesSettings));
+    setSalesFlash('Saved.');
+    window.setTimeout(() => setSalesFlash(null), 2500);
+  };
 
   const fetchMe = async () => {
     try {
@@ -381,10 +412,11 @@ export default function AdminSettingsPage() {
   };
 
   useEffect(() => {
-    fetchGoogleStatus();
     fetchMe();
     fetchAppSettings();
     if (role === 'admin') {
+      // Admin-only endpoint, shown only in the admin Google section.
+      fetchGoogleStatus();
       fetchAccounts();
       fetchThreshold();
     }
@@ -513,6 +545,50 @@ export default function AdminSettingsPage() {
           )}
         </div>
       </div>
+
+      {role === 'quotation' && (
+        <div className="admin-settings__sales-settings">
+          <section className="admin-settings__section">
+            <h2>Sales</h2>
+            <div className="admin-settings__setting-row">
+              <label htmlFor="sales-default-view">Default view</label>
+              <select id="sales-default-view" value={salesSettings.defaultView} onChange={(e) => setSalesSettings((s) => ({ ...s, defaultView: e.target.value }))}>
+                <option>Pipeline</option>
+              </select>
+            </div>
+            <div className="admin-settings__setting-row">
+              <label htmlFor="sales-default-quotations">Default quotations</label>
+              <select id="sales-default-quotations" value={salesSettings.defaultQuotations} onChange={(e) => setSalesSettings((s) => ({ ...s, defaultQuotations: e.target.value }))}>
+                <option>My quotations</option>
+                <option>All quotations</option>
+              </select>
+            </div>
+            <div className="admin-settings__setting-row">
+              <label htmlFor="sales-reminder-days">Activity reminder</label>
+              <span className="admin-settings__inline-control"><input id="sales-reminder-days" type="number" min="1" value={salesSettings.reminderDays} onChange={(e) => setSalesSettings((s) => ({ ...s, reminderDays: e.target.value }))} /> days without activity</span>
+            </div>
+          </section>
+
+          <section className="admin-settings__section">
+            <h2>Notifications</h2>
+            {[
+              ['quotationApproval', 'Quotation approval'],
+              ['quotationRejection', 'Quotation rejection'],
+              ['proposalApproval', 'Proposal approval'],
+              ['customerActivity', 'Customer activity']
+            ].map(([key, label]) => (
+              <label key={key} className="admin-settings__check-row">
+                <input type="checkbox" checked={salesSettings[key as keyof typeof salesSettings] as boolean} onChange={(e) => setSalesSettings((s) => ({ ...s, [key]: e.target.checked }))} />
+                {label}
+              </label>
+            ))}
+            <div className="admin-settings__sales-actions">
+              <button className="btn btn--primary" type="button" onClick={saveSalesSettings}>Save sales settings</button>
+              {salesFlash && <span className="admin-settings__saved">{salesFlash}</span>}
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Printed on every quotation PDF. These were compiled-in constants, so
           changing a phone number meant a redeploy. */}

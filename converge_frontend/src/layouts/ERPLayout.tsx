@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Activity, Bell, Inbox, LogOut, Menu, Package, Settings, X } from 'lucide-react';
+import { Activity, BarChart3, Bell, LogOut, Package, Settings, Sun, X } from 'lucide-react';
 import { useAuth } from '../app/AuthContext';
 import { roleHome } from '../app/roleHome';
 import { useNotificationHub, UserNotificationItem } from '../shared/useNotificationHub';
@@ -9,6 +9,7 @@ import NewPrPopup from '../shared/NewPrPopup';
 import ClientSelectorModal from '../shared/ClientSelectorModal';
 import NotificationsPanel from '../shared/NotificationsPanel';
 import ActivityFeed from '../shared/ActivityFeed';
+import { NotificationsContext } from '../shared/NotificationsContext';
 import './ERPLayout.css';
 
 export default function ERPLayout() {
@@ -17,12 +18,16 @@ export default function ERPLayout() {
   const location = useLocation();
 
   const isPurchasing = role === 'purchasing';
+  const isInventory = role === 'inventory';
   const isQuotation = role === 'quotation';
   const isAdmin = role === 'admin';
   /* The approver. Its app is one page, so the header carries no module tabs —
      but it does need the notification bell: an approval request arriving is the
      only thing that starts this role's work. */
   const isEngineer = role === 'engineer';
+  // One hub per session, shared with the pages below through context — the CRM
+  // notification rail reads the same copy the header's bell does.
+  const hub = useNotificationHub(isPurchasing || isInventory || isQuotation || isEngineer || isAdmin);
   const {
     notification,
     clearNotification,
@@ -30,18 +35,16 @@ export default function ERPLayout() {
     unreadCount,
     markAllRead,
     markOneRead
-  } = useNotificationHub(isPurchasing || isQuotation || isEngineer || isAdmin);
+  } = hub;
   const [isNotificationsPanelOpen, setIsNotificationsPanelOpen] = useState(false);
   const [isClientPickerOpen, setIsClientPickerOpen] = useState(false);
   const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
   // Logging out drops unsaved work on the current page, so it always asks first.
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
   // Sales-side PO news ticker: scrolls until clicked, click opens the dropdown.
   const [isTickerDismissed, setIsTickerDismissed] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   // A fresh unread notification brings the ticker back.
   useEffect(() => {
@@ -68,15 +71,6 @@ export default function ERPLayout() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setIsMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   // Ticker shows the latest unread notifications (titles come pre-formatted
   // from the backend, e.g. "📦 PO-xxx generated from Quotation QTN-xxx").
@@ -155,6 +149,7 @@ export default function ERPLayout() {
   // Shell and header stay inside the grey band (no fade to pure black) so
   // panels layered on top still read as distinct surfaces.
   return (
+    <NotificationsContext.Provider value={hub}>
     <div className="min-h-screen app-surface flex flex-col">
       {/* Header */}
       {/* NOTE: this bar's height is mirrored by four pages that size themselves
@@ -186,182 +181,99 @@ export default function ERPLayout() {
 
           </div>
 
-          {/* gap-3 rather than gap-4: at 20px the icons no longer need as much
-              separation, and the tight er row reads as one control cluster. */}
-          <div className="flex items-center gap-3">
-            {/* Purchasing: delivery calendar drawer trigger — the drawer itself
-                lives on PurchaseRequestsPage, opened via a window event since
-                this layout has no direct access to that page's state. */}
-            
-
-            {/* Sales: PO news ticker + notification dropdown (DB-backed) */}
-            {isQuotation && (
-              <div className="relative" ref={notifRef}>
-                {unread.length > 0 && !isTickerDismissed && !isNotifOpen && (
-                  <button
-                    type="button"
-                    className="po-ticker"
-                    aria-label="Purchasing notifications"
-                    onClick={handleTickerClick}
-                  >
-                    <div className="po-ticker__track">
-                      <span className="po-ticker__text">{tickerText}</span>
-                      <span className="po-ticker__text" aria-hidden="true">{tickerText}</span>
-                    </div>
-                  </button>
-                )}
-                {/* Bell whenever the banner isn't showing — including the empty
-                    state, so this slot is never blank and the header keeps a
-                    stable icon row. */}
-                {(userNotifications.length === 0 || unread.length === 0 || isTickerDismissed || isNotifOpen) && (
-                  <button
-                    type="button"
-                    className="relative p-1 text-zinc-300 hover:text-zinc-50 transition-colors"
-                    aria-label="Purchasing notifications"
-                    onClick={() => setIsNotifOpen((v) => !v)}
-                  >
-                    <Bell className="h-5 w-5" />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 bg-zinc-100 flex items-center justify-center text-[10px] font-bold text-zinc-950">
-                        {unreadCount}
-                      </span>
-                    )}
-                  </button>
-                )}
-
-                <AnimatePresence>
-                  {isNotifOpen && (
-                    <motion.div
-                      className="absolute right-0 mt-2 w-80 rounded-lg bg-zinc-800 border border-zinc-700 shadow-lg py-1 z-50"
-                      initial={{ opacity: 0, y: -8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -8 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-700">
-                        <span className="text-xs font-bold text-zinc-300 uppercase">From Purchasing</span>
-                        <span className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            className="text-[11px] text-zinc-500 hover:text-zinc-50 transition-colors"
-                            onClick={() => {
-                              markAllRead();
-                              setIsNotifOpen(false);
-                            }}
-                          >
-                            Mark all read
-                          </button>
-                          <button
-                            type="button"
-                            className="text-[11px] font-semibold text-orange-600 hover:text-orange-700 transition-colors"
-                            onClick={() => {
-                              setIsNotifOpen(false);
-                              setIsNotificationsPanelOpen(true);
-                            }}
-                          >
-                            Show all
-                          </button>
-                        </span>
-                      </div>
-                      <div className="max-h-80 overflow-y-auto">
-                        {userNotifications.length === 0 ? (
-                          <p className="px-4 py-6 text-center text-xs text-zinc-500 italic">No notifications yet.</p>
-                        ) : (
-                          userNotifications.slice(0, 20).map(renderNotificationEntry)
-                        )}
-                      </div>
-                    </motion.div>
+          {/* The header IS the menu now (the hamburger side panel is gone, user
+              request 2026-10-19): notification first, then the app's places
+              and actions as labelled items. Labels hide below lg; the icons and
+              their titles stay. */}
+          <div className="flex items-center gap-1">
+            {/* Notification, every role: a scrolling banner while anything is
+                unread (click = read them and open the list), otherwise a bell
+                with its count. The CRM's notification rail is still the sales
+                department's full history. */}
+            <div className="relative flex items-center" ref={notifRef}>
+              {unread.length > 0 && !isTickerDismissed && !isNotifOpen && (
+                <button
+                  type="button"
+                  className="po-ticker"
+                  aria-label="Notifications"
+                  onClick={handleTickerClick}
+                >
+                  <div className="po-ticker__track">
+                    <span className="po-ticker__text">{tickerText}</span>
+                    <span className="po-ticker__text" aria-hidden="true">{tickerText}</span>
+                  </div>
+                </button>
+              )}
+              {(unread.length === 0 || isTickerDismissed || isNotifOpen) && (
+                /* Same box and icon size as the other header icons (h-8 px-2,
+                   16px icon) so it sits on their line instead of riding high. */
+                <button
+                  type="button"
+                  className="relative inline-flex h-8 items-center px-2 text-zinc-400 hover:text-zinc-50 transition-colors"
+                  aria-label="Notifications"
+                  title="Notifications"
+                  onClick={() => setIsNotifOpen((v) => !v)}
+                >
+                  <Bell className="h-4 w-4 shrink-0" />
+                  {unreadCount > 0 && (
+                    <span className="absolute right-0.5 top-1 flex h-3.5 min-w-[14px] items-center justify-center bg-orange-500 px-0.5 text-[9px] font-bold leading-none text-white">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
                   )}
-                </AnimatePresence>
-              </div>
-            )}
+                </button>
+              )}
 
-
-
-
-            {/* Purchasing: same DB-backed ticker + dropdown pattern as Sales above. */}
-            {isPurchasing && (
-              <div className="relative" ref={notifRef}>
-                {unread.length > 0 && !isTickerDismissed && !isNotifOpen && (
-                  <button
-                    type="button"
-                    className="po-ticker"
-                    aria-label="Notifications"
-                    onClick={handleTickerClick}
+              <AnimatePresence>
+                {isNotifOpen && (
+                  /* top-full: the wrapper is a centring flex box, so without an
+                     explicit top the panel was centred on the bell and hung off
+                     the top of the screen. Height is capped to what is left of
+                     the viewport below the header. */
+                  <motion.div
+                    className="absolute right-0 top-full mt-1 flex max-h-[calc(100vh-48px)] w-80 max-w-[calc(100vw-24px)] flex-col rounded-lg bg-zinc-800 border border-zinc-700 shadow-lg py-1 z-50"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.15 }}
                   >
-                    <div className="po-ticker__track">
-                      <span className="po-ticker__text">{tickerText}</span>
-                      <span className="po-ticker__text" aria-hidden="true">{tickerText}</span>
-                    </div>
-                  </button>
-                )}
-                {/* Bell whenever the banner isn't showing, empty state included,
-                    so this slot is never blank. (Was two separate branches, the
-                    empty one being a dead button that opened nothing.) */}
-                {(userNotifications.length === 0 || unread.length === 0 || isTickerDismissed || isNotifOpen) && (
-                  <button
-                    type="button"
-                    className="relative p-1 text-zinc-300 hover:text-zinc-50 transition-colors"
-                    aria-label="Notifications"
-                    onClick={() => setIsNotifOpen((v) => !v)}
-                  >
-                    <Bell className="h-5 w-5" />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 bg-zinc-100 flex items-center justify-center text-[10px] font-bold text-zinc-950">
-                        {unreadCount}
+                    <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-700">
+                      <span className="text-xs font-bold text-zinc-300 uppercase">Notifications</span>
+                      <span className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          className="text-[11px] text-zinc-500 hover:text-zinc-50 transition-colors"
+                          onClick={() => {
+                            markAllRead();
+                            setIsNotifOpen(false);
+                          }}
+                        >
+                          Mark all read
+                        </button>
+                        <button
+                          type="button"
+                          className="text-[11px] font-semibold text-orange-600 hover:text-orange-700 transition-colors"
+                          onClick={() => {
+                            setIsNotifOpen(false);
+                            setIsNotificationsPanelOpen(true);
+                          }}
+                        >
+                          Show all
+                        </button>
                       </span>
-                    )}
-                  </button>
+                    </div>
+                    <div className="max-h-80 min-h-0 overflow-y-auto">
+                      {userNotifications.length === 0 ? (
+                        <p className="px-4 py-6 text-center text-xs text-zinc-500 italic">No notifications yet.</p>
+                      ) : (
+                        userNotifications.slice(0, 20).map(renderNotificationEntry)
+                      )}
+                    </div>
+                  </motion.div>
                 )}
+              </AnimatePresence>
+            </div>
 
-                <AnimatePresence>
-                  {isNotifOpen && (
-                    <motion.div
-                      className="absolute right-0 mt-2 w-80 rounded-lg bg-zinc-800 border border-zinc-700 shadow-lg py-1 z-50"
-                      initial={{ opacity: 0, y: -8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -8 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-700">
-                        <span className="text-xs font-bold text-zinc-300 uppercase">Notifications</span>
-                        <span className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            className="text-[11px] text-zinc-500 hover:text-zinc-50 transition-colors"
-                            onClick={() => {
-                              markAllRead();
-                              setIsNotifOpen(false);
-                            }}
-                          >
-                            Mark all read
-                          </button>
-                          <button
-                            type="button"
-                            className="text-[11px] font-semibold text-orange-600 hover:text-orange-700 transition-colors"
-                            onClick={() => {
-                              setIsNotifOpen(false);
-                              setIsNotificationsPanelOpen(true);
-                            }}
-                          >
-                            Show all
-                          </button>
-                        </span>
-                      </div>
-                      <div className="max-h-80 overflow-y-auto">
-                        {userNotifications.length === 0 ? (
-                          <p className="px-4 py-6 text-center text-xs text-zinc-500 italic">No notifications yet.</p>
-                        ) : (
-                          userNotifications.slice(0, 20).map(renderNotificationEntry)
-                        )}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            )}
-
-            {/* Contextual: only on the PR page. Sized to match the icon row. */}
+            {/* Contextual: only on the PR page. */}
             {isPurchasing && location.pathname.startsWith('/purchasing/purchase-requests') && (
               <button
                 type="button"
@@ -376,96 +288,63 @@ export default function ERPLayout() {
               </button>
             )}
 
+            <span className="mx-1 h-4 w-px bg-zinc-700" aria-hidden="true" />
 
-            <div className="relative" ref={menuRef}>
+            {(
+              [
+                // Engineers' app is the approval dashboard only.
+                !isEngineer && {
+                  key: 'products',
+                  label: '',
+                  icon: Package,
+                  active: location.pathname.startsWith('/inventory'),
+                  onClick: () => navigate('/inventory')
+                },
+                // Public page, every role; it has its own "Back to Converge".
+                { key: 'solar', label: '', icon: Sun, active: false, onClick: () => navigate('/solarCalculator') },
+                // Inventory's only way to the sales history page.
+                isInventory && {
+                  key: 'history',
+                  label: 'Sales history',
+                  icon: BarChart3,
+                  active: location.pathname.startsWith('/sales/history'),
+                  onClick: () => navigate('/sales/history')
+                },
+                { key: 'activity', label: '', icon: Activity, active: isActivityLogOpen, onClick: () => setIsActivityLogOpen(true) },
+                {
+                  key: 'settings',
+                  label: '',
+                  icon: Settings,
+                  active: location.pathname.startsWith('/admin/settings'),
+                  onClick: () => navigate('/admin/settings')
+                }
+              ].filter(Boolean) as { key: string; label: string; icon: typeof Package; active: boolean; onClick: () => void }[]
+            ).map(({ key, label, icon: Icon, active, onClick }) => (
               <button
+                key={key}
                 type="button"
-                title="Open menu"
-                aria-label="Open menu"
-                aria-expanded={isMenuOpen}
-                className="p-1 text-zinc-300 transition-colors hover:text-zinc-50"
-                onClick={() => setIsMenuOpen((v) => !v)}
+                title={label}
+                aria-label={label}
+                aria-current={active ? 'page' : undefined}
+                onClick={onClick}
+                className={`inline-flex h-8 items-center gap-1.5 px-2 text-[12px] font-medium transition-colors ${
+                  active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-50'
+                }`}
               >
-                <Menu className="h-5 w-5" />
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="hidden lg:inline">{label}</span>
               </button>
+            ))}
 
-              <AnimatePresence>
-                {isMenuOpen && (
-                  <motion.div
-                    className="fixed right-0 top-[36px] z-50 h-[calc(100vh-36px)] w-60 border-l border-zinc-700 bg-zinc-900 shadow-2xl"
-                    initial={{ x: '100%' }}
-                    animate={{ x: 0 }}
-                    exit={{ x: '100%' }}
-                    transition={{ type: 'tween', duration: 0.2 }}
-                  >
-                    <div className="border-b border-zinc-800 px-4 py-3">
-                      <p className="text-sm text-zinc-200">{username}</p>
-                    </div>
-                    <nav className="p-3" aria-label="Application menu">
-                      {!isEngineer && (
-                        <button
-                          type="button"
-                          className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-                          onClick={() => {
-                            setIsMenuOpen(false);
-                            navigate('/inventory');
-                          }}
-                        >
-                          <Package className="h-4 w-4 text-zinc-400" />
-                          Products
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-                        onClick={() => {
-                          setIsMenuOpen(false);
-                          setIsNotificationsPanelOpen(true);
-                        }}
-                      >
-                        <Inbox className="h-4 w-4 text-zinc-400" />
-                        Notifications
-                        {unreadCount > 0 && <span className="ml-auto text-xs text-orange-400">{unreadCount}</span>}
-                      </button>
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-                        onClick={() => {
-                          setIsMenuOpen(false);
-                          setIsActivityLogOpen(true);
-                        }}
-                      >
-                        <Activity className="h-4 w-4 text-zinc-400" />
-                        Activity history
-                      </button>
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-                        onClick={() => {
-                          setIsMenuOpen(false);
-                          navigate('/admin/settings');
-                        }}
-                      >
-                        <Settings className="h-4 w-4 text-zinc-400" />
-                        Settings
-                      </button>
-                      <div className="my-2 border-t border-zinc-800" />
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm text-red-400 transition-colors hover:bg-red-950/40 hover:text-red-300"
-                        onClick={() => {
-                          setIsMenuOpen(false);
-                          setIsLogoutConfirmOpen(true);
-                        }}
-                      >
-                        <LogOut className="h-4 w-4" />
-                        Logout
-                      </button>
-                    </nav>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
+            <button
+              type="button"
+              title={username ? `Log out ${username}` : 'Log out'}
+              aria-label="Logout"
+              onClick={() => setIsLogoutConfirmOpen(true)}
+              className="inline-flex h-8 items-center px-2 text-red-500 transition-colors hover:text-red-600"
+            >
+              <LogOut className="h-4 w-4 shrink-0" />
+            </button>
           </div>
         </div>
       </header>
@@ -602,5 +481,6 @@ export default function ERPLayout() {
         )}
       </AnimatePresence>
     </div>
+    </NotificationsContext.Provider>
   );
 }

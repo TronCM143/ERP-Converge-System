@@ -214,7 +214,11 @@ namespace converge_server.Controllers
                 activeLeads = await _context.Clients.CountAsync(c => c.Stage == ClientStage.Leads),
                 // "Awaiting the customer" — sent out, no decision yet.
                 pendingProposals = open.Count(q => q.Status == QuotationStatus.Sent),
-                openQuotationValue = open.Sum(q => q.GrandTotal)
+                openQuotationValue = open.Sum(q => q.GrandTotal),
+                openDeals = open.Count,
+                winRate = decided.Count == 0
+                    ? 0
+                    : Math.Round((double)decided.Count(q => q.Status == QuotationStatus.Approved) / decided.Count * 100, 1)
             });
         }
 

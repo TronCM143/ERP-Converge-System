@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, Download, FileText } from 'lucide-react';
+import { ArrowLeft, FileText } from 'lucide-react';
 import QuotationFormModal, { EditableQuotation } from './QuotationFormModal';
 import { apiFetch } from '../../shared/api';
 import { queryCache, CACHE_KEYS } from '../../shared/queryCache';
+import { quotationValidity, validityClass } from './validity';
+import ReportMenus from './ReportMenus';
+import { SolarHandoffItem, takeHandoff } from '../solar/solarHandoff';
 
 interface QuotationMaterialItem {
   id: number;
@@ -36,20 +39,18 @@ interface Quotation extends EditableQuotation {
   grandTotal: number;
   status: string;
   createdAt: string;
+  validUntil?: string | null;
+  salesOrderId?: number | null;
+  salesOrderNumber?: string | null;
   materialItems: QuotationMaterialItem[];
   laborItems: QuotationLaborItem[];
 }
 
-interface ExportClient {
-  id: number;
-  address: string;
-}
-
-const csvCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-
 export default function QuotationsListPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Product lines handed over from the solar calculator ("Create quotation").
+  const [solarItems, setSolarItems] = useState<SolarHandoffItem[] | null>(null);
   // Seed from the session cache so returning to this page renders instantly;
   // the fetch below still revalidates in the background.
   const [quotations, setQuotations] = useState<Quotation[]>(
@@ -59,10 +60,6 @@ export default function QuotationsListPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingQuotation, setEditingQuotation] = useState<Quotation | null>(null);
-  const [isExportOpen, setIsExportOpen] = useState(false);
-  const [exportFrom, setExportFrom] = useState('');
-  const [exportTo, setExportTo] = useState('');
-  const [exportClients, setExportClients] = useState<ExportClient[]>([]);
 
   const fetchQuotations = async () => {
     const hasCache = queryCache.get<Quotation[]>(CACHE_KEYS.quotationsAll) !== undefined;
@@ -102,6 +99,21 @@ export default function QuotationsListPage() {
     setEditingQuotation(target);
   }, [searchParams, quotations]);
 
+  /* Arriving from the solar calculator: open the generator with the package's
+     products pre-filled. The client, project and other details are left for the
+     salesperson. takeHandoff() clears the package so it is used once. */
+  useEffect(() => {
+    if (searchParams.get('fromSolar') !== '1') return;
+    const handoff = takeHandoff();
+    searchParams.delete('fromSolar');
+    setSearchParams(searchParams, { replace: true });
+    if (handoff) {
+      setSolarItems(handoff.items);
+      setIsCreateOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const filteredQuotations = quotations.filter(
     (q) =>
       q.quotationNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -112,63 +124,6 @@ export default function QuotationsListPage() {
   const peso = (value: number) => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(value);
   const dateFmt = (value: string) =>
     new Date(value).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
-
-  const exportRows = quotations.filter((q) => {
-    const created = q.createdAt.slice(0, 10);
-    return (!exportFrom || created >= exportFrom) && (!exportTo || created <= exportTo);
-  });
-
-  const addressFor = (clientId: number) => exportClients.find((c) => c.id === clientId)?.address ?? '';
-
-  const loadExportClients = async (): Promise<ExportClient[]> => {
-    if (exportClients.length > 0) return exportClients;
-    try {
-      const res = await apiFetch('/api/clients');
-      if (res.ok) {
-        const clients: ExportClient[] = await res.json();
-        setExportClients(clients);
-        return clients;
-      }
-    } catch (err) {
-      console.error('Failed to load client addresses:', err);
-    }
-    return [];
-  };
-
-  const exportSales = async (format: 'csv' | 'pdf') => {
-    const clients = await loadExportClients();
-    const headers = ['Status', 'Client', 'Client Address', 'Project Name', 'Quote Name', 'Quote Number', 'Date', 'Amount'];
-    const rows = exportRows.map((q) => [
-      q.status,
-      q.clientName,
-      clients.find((c) => c.id === q.clientId)?.address ?? '',
-      q.projectType ?? '',
-      q.quotationName,
-      q.quotationNumber,
-      q.createdAt.slice(0, 10),
-      q.grandTotal
-    ]);
-
-    if (format === 'csv') {
-      const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      link.download = `sales-${exportFrom || 'all'}-${exportTo || 'all'}.csv`;
-      link.click();
-      URL.revokeObjectURL(link.href);
-      return;
-    }
-
-    const printable = [headers, ...rows]
-      .map((row) => `<tr>${row.map((cell) => `<td>${String(cell ?? '').replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char] ?? char))}</td>`).join('')}</tr>`)
-      .join('');
-    const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-    if (!printWindow) return;
-    printWindow.document.write(`<title>Sales Export</title><style>body{font:12px Arial;color:#111}h1{font-size:18px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:6px;text-align:left}th{background:#eee}</style><h1>Sales Export</h1><p>${exportFrom || 'All dates'} to ${exportTo || 'All dates'}</p><table><thead><tr>${headers.map((header) => `<th>${header}</th>`).join('')}</tr></thead><tbody>${printable}</tbody></table>`);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
-  };
 
   return (
     <div className="min-h-screen app-surface">
@@ -207,31 +162,8 @@ export default function QuotationsListPage() {
           >
             Create
           </motion.button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setIsExportOpen((open) => !open);
-                void loadExportClients();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-zinc-200 hover:text-zinc-50 transition-colors"
-            >
-              <Download className="h-4 w-4" /> Export
-            </button>
-            {isExportOpen && (
-              <div className="absolute right-0 top-full z-30 mt-2 w-64 border border-zinc-700 bg-zinc-900 p-3 shadow-xl">
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">Sales date range</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="text-[11px] text-zinc-500">From<input type="date" value={exportFrom} onChange={(e) => setExportFrom(e.target.value)} className="mt-1 w-full border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200" /></label>
-                  <label className="text-[11px] text-zinc-500">To<input type="date" value={exportTo} onChange={(e) => setExportTo(e.target.value)} className="mt-1 w-full border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200" /></label>
-                </div>
-                <div className="mt-3 flex gap-2">
-                  <button type="button" onClick={() => void exportSales('csv')} className="flex-1 border border-zinc-600 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Excel / CSV</button>
-                  <button type="button" onClick={() => void exportSales('pdf')} className="flex-1 border border-zinc-600 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">PDF</button>
-                </div>
-              </div>
-            )}
-          </div>
+          {/* Export (styled Excel / PDF) and the slide-deck Report — see ReportMenus. */}
+          <ReportMenus />
         </div>
 
         {/* List */}
@@ -251,7 +183,7 @@ export default function QuotationsListPage() {
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-zinc-700">
-                  <th className="px-4 py-3 text-left text-xs font-bold text-zinc-300 uppercase tracking-wide bg-zinc-900"></th>
+                  <th className="px-4 py-3 text-left text-xs font-bold text-zinc-300 uppercase tracking-wide bg-zinc-900">Quotation #</th>
                   <th className="px-4 py-3 text-left text-xs font-bold text-zinc-300 uppercase tracking-wide bg-zinc-900">Date Created</th>
                   <th className="px-4 py-3 text-left text-xs font-bold text-zinc-300 uppercase tracking-wide bg-zinc-900">Client Name</th>
                   <th className="px-4 py-3 text-right text-xs font-bold text-zinc-300 uppercase tracking-wide bg-zinc-900">Grand Total</th>
@@ -269,7 +201,18 @@ export default function QuotationsListPage() {
                     <td className="px-4 py-3 text-zinc-400">{dateFmt(q.createdAt)}</td>
                     <td className="px-4 py-3 text-zinc-50">{q.clientName}</td>
                     <td className="px-4 py-3 text-right font-semibold text-zinc-200">{peso(q.grandTotal)}</td>
-                    <td className="px-4 py-3 text-right text-xs text-zinc-400">{q.status}</td>
+                    <td className="px-4 py-3 text-right text-xs text-zinc-400">
+                      {q.salesOrderNumber ? `${q.status} · ${q.salesOrderNumber}` : q.status}
+                      {/* Lapsing / lapsed offers only; see validity.ts. */}
+                      {(() => {
+                        const v = quotationValidity(q);
+                        return v.state === 'expired' || v.state === 'expiring' ? (
+                          <span className={`block text-[10px] font-bold uppercase tracking-wide ${validityClass(v.state)}`}>
+                            {v.label}
+                          </span>
+                        ) : null;
+                      })()}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -281,7 +224,11 @@ export default function QuotationsListPage() {
       <AnimatePresence>
         {isCreateOpen && (
           <QuotationFormModal
-            onClose={() => setIsCreateOpen(false)}
+            initialItems={solarItems ?? undefined}
+            onClose={() => {
+              setIsCreateOpen(false);
+              setSolarItems(null);
+            }}
             onCreated={() => fetchQuotations()}
           />
         )}

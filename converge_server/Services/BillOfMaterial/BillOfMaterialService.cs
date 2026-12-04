@@ -29,6 +29,43 @@ namespace converge_server.Services.BillOfMaterial
                 throw new KeyNotFoundException("Bill of material item not found.");
             }
 
+            await EnsureNotAwaitingApprovalAsync(item.BillOfMaterial);
+
+            /* Ordering and receiving happen on the purchase orders, which set
+               Ordered / Received on the line themselves. By hand a line is only
+               sourced: Pending, Ready (vendor and price set) or Cancelled. */
+            if (dto.Status != item.Status && dto.Status is "Ordered" or "Received")
+            {
+                throw new InvalidOperationException("Ordered and Received are set by the purchase order — confirm or receive it there.");
+            }
+
+            /* Once the request is ordered, its lines belong to the purchase
+               orders: only the note and the proof-of-purchase attachment can
+               still change here. Anything else would silently disagree with what
+               was ordered from the vendor. */
+            if (await IsOrderedAsync(item.BillOfMaterial))
+            {
+                if (ChangesOrderedFields(item, dto))
+                {
+                    var po = await _context.PurchaseOrderItems
+                        .Where(p => p.BillOfMaterialItemId == item.Id && p.PurchaseOrder!.Status != "Cancelled")
+                        .Select(p => p.PurchaseOrder!.PONumber)
+                        .FirstOrDefaultAsync();
+                    throw new InvalidOperationException(po != null
+                        ? $"This line is on {po}. Change quantities, prices, vendor and dates on the purchase order."
+                        : "This request is ordered. Change the line on its purchase order, or create an RFQ for it.");
+                }
+                item.Remarks = dto.Remarks;
+                if (dto.ClearEvidence && !string.IsNullOrEmpty(item.EvidenceImageUrl))
+                {
+                    DeleteEvidenceFile(item.EvidenceImageUrl, contentRootPath);
+                    item.EvidenceImageUrl = null;
+                }
+                item.BillOfMaterial!.UpdatedAt = DateTime.UtcNow;
+                await _context.SaveChangesAsync();
+                return item;
+            }
+
             // Stamp the received date automatically the first time the item
             // transitions into Received.
             var isNewlyReceived = dto.Status == "Received" && item.Status != "Received" && item.ReceivedAt == null;
@@ -158,6 +195,8 @@ namespace converge_server.Services.BillOfMaterial
                 throw new KeyNotFoundException("Bill of material item not found.");
             }
 
+            await EnsureNotAwaitingApprovalAsync(item.BillOfMaterial);
+
             var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
             var allowed = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
             if (!allowed.Contains(extension))
@@ -209,6 +248,67 @@ namespace converge_server.Services.BillOfMaterial
             }
 
             return item;
+        }
+
+        /* While a request waits for purchase-order approval its BOM is frozen:
+           the approver signs off on these lines and this total, so they can't
+           change underneath the decision. */
+        // The request was approved and turned into purchase orders.
+        private async Task<bool> IsOrderedAsync(EntityBillOfMaterial? bom)
+        {
+            if (bom?.PurchaseRequestId == null) return bom?.Status is "Ordered" or "Received";
+            var status = await _context.PurchaseRequests
+                .Where(pr => pr.Id == bom.PurchaseRequestId)
+                .Select(pr => pr.Status)
+                .FirstOrDefaultAsync();
+            return status == "Ordered";
+        }
+
+        /* Whether an edit to an ordered line touches anything but its note or
+           attachment. The table sends the whole line on every edit, so values
+           are compared rather than checked for presence. */
+        private static bool ChangesOrderedFields(BillOfMaterialItem item, UpdateBillOfMaterialItemStatusDto dto)
+        {
+            static bool DateDiffers(DateTime? a, DateTime? b) => a?.Date != b?.Date;
+            static bool TextDiffers(string? a, string? b) => (a ?? "").Trim() != (b ?? "").Trim();
+            return dto.Status != item.Status
+                || (dto.RequiredQuantity.HasValue && dto.RequiredQuantity.Value != item.RequiredQuantity)
+                || (dto.UnitPrice.HasValue && dto.UnitPrice.Value != item.UnitPrice)
+                || dto.ClearUnitPrice
+                || (dto.DiscountAmount.HasValue && dto.DiscountAmount.Value != item.DiscountAmount)
+                || (dto.TaxPercent.HasValue && dto.TaxPercent.Value != item.TaxPercent)
+                || (dto.SupplierId.HasValue && dto.SupplierId.Value != (item.SupplierId ?? 0))
+                || (dto.Supplier != null && TextDiffers(dto.Supplier, item.Supplier))
+                || (dto.SupplierAddress != null && TextDiffers(dto.SupplierAddress, item.SupplierAddress))
+                || DateDiffers(dto.OrderDate, item.OrderDate)
+                || DateDiffers(dto.DeliveryDate, item.DeliveryDate);
+        }
+
+        private static void DeleteEvidenceFile(string url, string? contentRootPath)
+        {
+            if (string.IsNullOrEmpty(contentRootPath)) return;
+            try
+            {
+                var path = Path.Combine(contentRootPath, "wwwroot", url.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
+                // Best-effort, as on the replace path.
+            }
+        }
+
+        private async Task EnsureNotAwaitingApprovalAsync(EntityBillOfMaterial? bom)
+        {
+            if (bom?.PurchaseRequestId == null) return;
+            var state = await _context.PurchaseRequests
+                .Where(pr => pr.Id == bom.PurchaseRequestId)
+                .Select(pr => pr.ApprovalState)
+                .FirstOrDefaultAsync();
+            if (state == "Pending")
+            {
+                throw new InvalidOperationException("Waiting for approval — items are locked until it's approved or rejected.");
+            }
         }
 
         public async Task<EntityBillOfMaterial> CompleteBillOfMaterialAsync(Guid billOfMaterialId)

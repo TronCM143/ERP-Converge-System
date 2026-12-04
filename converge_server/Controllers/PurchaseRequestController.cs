@@ -1,9 +1,11 @@
 ﻿using converge_server.Models.DTOs.BillOfMaterial;
 using converge_server.Models.DTOs.PurchaseRequest;
 using converge_server.Models.DTOs.PurchaseRequestItem;
+using converge_server.Data;
 using converge_server.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace converge_server.Controllers
 {
@@ -16,28 +18,56 @@ namespace converge_server.Controllers
         private readonly IBillOfMaterialService _billOfMaterialService;
         private readonly IPurchaseRequestPdfService _pdfService;
         private readonly IWebHostEnvironment _env;
+        private readonly AppDbContext _context;
 
         public PurchaseRequestController(
             IPurchaseRequestService purchaseRequestService,
             IBillOfMaterialService billOfMaterialService,
             IPurchaseRequestPdfService pdfService,
-            IWebHostEnvironment env)
+            IWebHostEnvironment env,
+            AppDbContext context)
         {
             _purchaseRequestService = purchaseRequestService;
             _billOfMaterialService = billOfMaterialService;
             _pdfService = pdfService;
             _env = env;
+            _context = context;
         }
 
         [HttpGet]
         public async Task<IActionResult> GetPurchaseRequests()
         {
-            var list = await _purchaseRequestService.GetPurchaseRequestsAsync();
+            var list = (await _purchaseRequestService.GetPurchaseRequestsAsync()).ToList();
+
+            /* Where each BOM line stands on its purchase order: which order it
+               is on (not cancelled), how much was ordered and received there.
+               The request page shows this instead of hand-set dates/statuses. */
+            var bomItemIds = list.Where(pr => pr.BillOfMaterial != null)
+                .SelectMany(pr => pr.BillOfMaterial!.Items.Select(i => i.Id))
+                .ToList();
+            var onOrder = (await _context.PurchaseOrderItems.AsNoTracking()
+                .Where(i => i.BillOfMaterialItemId != null && bomItemIds.Contains(i.BillOfMaterialItemId.Value)
+                            && i.PurchaseOrder!.Status != "Cancelled")
+                .OrderByDescending(i => i.PurchaseOrder!.CreatedAt)
+                .Select(i => new
+                {
+                    BomItemId = i.BillOfMaterialItemId!.Value,
+                    PurchaseOrderId = i.PurchaseOrderId,
+                    PoNumber = i.PurchaseOrder!.PONumber,
+                    PoStatus = i.PurchaseOrder.Status,
+                    i.Quantity,
+                    Received = _context.PurchaseReceiptLines.Where(l => l.PurchaseOrderItemId == i.Id).Sum(l => (int?)l.Quantity) ?? 0
+                })
+                .ToListAsync())
+                .GroupBy(x => x.BomItemId)
+                .ToDictionary(g => g.Key, g => g.First());
+
             var response = list.Select(pr => new
             {
                 pr.Id,
                 pr.PRNumber,
                 pr.ClientName,
+                pr.ProjectName,
                 pr.ShippingAddress,
                 pr.RequestDate,
                 pr.Status,
@@ -46,6 +76,13 @@ namespace converge_server.Controllers
                 pr.QuotationId,
                 pr.IsSeenByPurchasing,
                 pr.AttachmentPdfUrl,
+                pr.ApprovalState,
+                pr.ApprovalRequestedBy,
+                pr.ApprovalRequestedAt,
+                pr.ApprovalDecidedBy,
+                pr.ApprovalDecidedAt,
+                pr.ApprovalNote,
+                pr.ApprovalAmount,
                 pr.CreatedAt,
                 pr.UpdatedAt,
                 Items = pr.Items.Select(item => new
@@ -55,7 +92,8 @@ namespace converge_server.Controllers
                     item.Quantity,
                     item.Unit,
                     item.Status,
-                    item.ProductId
+                    item.ProductId,
+                    item.UnitPrice
                 }).ToList(),
                 BillOfMaterial = pr.BillOfMaterial == null ? null : new
                 {
@@ -84,7 +122,12 @@ namespace converge_server.Controllers
                         // here is what left every PO/PR summary at ₱0.00.
                         Price = bomItem.UnitPrice,
                         bomItem.DiscountAmount,
-                        bomItem.TaxPercent
+                        bomItem.TaxPercent,
+                        PurchaseOrderId = onOrder.TryGetValue(bomItem.Id, out var o1) ? o1.PurchaseOrderId : (Guid?)null,
+                        PoNumber = onOrder.TryGetValue(bomItem.Id, out var o2) ? o2.PoNumber : null,
+                        PoStatus = onOrder.TryGetValue(bomItem.Id, out var o3) ? o3.PoStatus : null,
+                        QuantityOrdered = onOrder.TryGetValue(bomItem.Id, out var o4) ? o4.Quantity : (int?)null,
+                        QuantityReceived = onOrder.TryGetValue(bomItem.Id, out var o5) ? o5.Received : (int?)null
                     }).ToList()
                 }
             });
@@ -210,7 +253,7 @@ namespace converge_server.Controllers
             {
                 var actor = User.Identity?.Name ?? "purchasing";
                 var pr = await _purchaseRequestService.SubmitRequestAsync(purchaseRequestId, actor, dto?.Emails);
-                return Ok(new { pr.Id, pr.Status });
+                return Ok(new { pr.Id, pr.Status, pr.ApprovalState, pr.ApprovalAmount });
             }
             catch (KeyNotFoundException ex)
             {
@@ -394,6 +437,11 @@ namespace converge_server.Controllers
             catch (KeyNotFoundException ex)
             {
                 return NotFound(new { error = ex.Message });
+            }
+            catch (InvalidOperationException ex)
+            {
+                // e.g. the request is waiting for purchase-order approval.
+                return BadRequest(new { error = ex.Message });
             }
         }
 

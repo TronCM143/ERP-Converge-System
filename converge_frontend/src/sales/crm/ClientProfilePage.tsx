@@ -6,12 +6,19 @@ import { apiFetch } from '../../shared/api';
 import ClientFormFields, { ClientFormValues } from './ClientFormFields';
 import ClientAccentPicker from './ClientAccentPicker';
 import { ClientSummary } from './ClientFormModal';
+import { queryCache, CACHE_KEYS } from '../../shared/queryCache';
 import QuotationsPage from '../quotation/QuotationsPage';
+import FollowUpsPanel from './FollowUpsPanel';
+import { useAuth } from '../../app/AuthContext';
 import { AlertTriangle, ArrowLeft, Edit2, Save, Search, Trash2, X } from 'lucide-react';
+
+/* Pipeline milestones are per PROJECT now (the ⋮ on each quotation row), so the
+   client panel no longer lists or edits them. */
 
 export default function ClientProfilePage() {
   const { clientId } = useParams<{ clientId: string }>();
   const navigate = useNavigate();
+  const { role } = useAuth();
   const [searchParams] = useSearchParams();
   // Set when arriving from the "Quotation Generator" button on the
   // all-quotations page: opens the new-quotation modal immediately.
@@ -81,10 +88,24 @@ export default function ClientProfilePage() {
     contactNumber: c.contactNumber || '',
     email: c.email || '',
     notes: c.notes || '',
-    // ISO timestamp → yyyy-MM-dd, which is the only form <input type="date">
-    // accepts; anything else silently renders as blank.
-    followUpDate: c.followUpDate ? c.followUpDate.slice(0, 10) : ''
+    siteSurveyEndorsedAt: dateInputValue(c.siteSurveyEndorsedAt),
+    siteSurveyCompletedAt: dateInputValue(c.siteSurveyCompletedAt),
+    engineeringDesignEndorsedAt: dateInputValue(c.engineeringDesignEndorsedAt),
+    engineeringDesignCompletedAt: dateInputValue(c.engineeringDesignCompletedAt),
+    rfqBomEndorsedAt: dateInputValue(c.rfqBomEndorsedAt),
+    rfqBomCompletedAt: dateInputValue(c.rfqBomCompletedAt),
+    quoteEndorsedAt: dateInputValue(c.quoteEndorsedAt),
+    quoteSubmittedAt: dateInputValue(c.quoteSubmittedAt),
+    negoReviewStartedAt: dateInputValue(c.negoReviewStartedAt),
+    negoReviewCompletedAt: dateInputValue(c.negoReviewCompletedAt),
+    firstFollowUpAt: dateInputValue(c.firstFollowUpAt),
+    lastFollowUpAt: dateInputValue(c.lastFollowUpAt)
   });
+
+  const dateInputValue = (value?: string | null) => value ? value.slice(0, 10) : '';
+  const formatMilestoneDate = (value?: string | null) => value
+    ? new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString()
+    : '—';
 
   const startEditing = () => {
     if (!client) return;
@@ -110,9 +131,7 @@ export default function ClientProfilePage() {
           contactPerson: editValues.contactPerson.trim() || null,
           contactNumber: editValues.contactNumber.trim() || null,
           email: editValues.email.trim() || null,
-          notes: editValues.notes.trim() || null,
-          // Clearing the box sends null, which the API stores as "nothing scheduled".
-          followUpDate: editValues.followUpDate ? new Date(editValues.followUpDate).toISOString() : null
+          notes: editValues.notes.trim() || null
         })
       });
       if (!res.ok) {
@@ -211,7 +230,10 @@ export default function ClientProfilePage() {
   }
 
   return (
-    <div className="h-[calc(100vh-36px)] overflow-hidden app-surface -translate-y-[-20px]">
+    /* The 20px gap under the logo is padding, not a translate: a translate moved
+       the whole fixed-height page 20px below the screen, which added an outer
+       scrollbar and hid the bottom of both columns behind it. */
+    <div className="h-[calc(100vh-36px)] overflow-hidden app-surface pt-5">
       {/* Fixed-height page: nothing here scrolls except the quotation rows.
           flex-col so the back link takes its own height and the grid below
           claims the rest — h-full on the grid alone would have overflowed by
@@ -256,8 +278,11 @@ export default function ClientProfilePage() {
             (33% -> 23%), which is both what the panel needs once it is compact
             and what the five-column quotation table was short of. */}
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(200px,23%)_1fr] gap-4 flex-1 min-h-0">
-          {/* Left Column - Client Information (static; scrolls only itself if long) */}
-          <div className="min-h-0 overflow-y-auto">
+          {/* Left Column - follow-ups, then Client Information (static; scrolls
+              only itself if long). Follow-ups sit first because they are the
+              one thing in this column you act on rather than read. */}
+          <div className="min-h-0 overflow-y-auto space-y-3 pb-3">
+            <FollowUpsPanel clientId={client.id} canManage={role === 'quotation'} onChanged={fetchClient} />
             <Card className="border-0">
               {/* Edit is the only control left in here — Delete moved to the
                   page's top-right corner so the two are never mistaken for
@@ -295,65 +320,60 @@ export default function ClientProfilePage() {
                     </div>
                   </form>
                 ) : (
-                  /* Order is deliberate: identity, then how to reach them, then
-                     where they are, then free text. Total Sales is last and
-                     ruled off — it is a financial summary, not a detail of the
-                     client. space-y-2.5 rather than 4: the old gaps made a
-                     seven-field panel scroll for no reason. */
+                  /* Compact: the name, then one tight label/value grid, then the
+                     note only if there is one. Milestones moved to each project. */
                   <div className="space-y-2.5">
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Client Name</label>
-                      {/* The one prominent line in the panel. */}
-                      <p className="text-[17px] font-semibold leading-tight text-zinc-50 mt-0.5">{client.name}</p>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Contact Person</label>
-                      <p className="text-[14px] text-zinc-200 leading-tight mt-0.5">{client.contactPerson || '—'}</p>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Phone</label>
-                      <p className="text-[14px] text-zinc-200 leading-tight mt-0.5">{client.contactNumber || '—'}</p>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Email</label>
-                      <p className="text-[14px] text-zinc-200 leading-tight mt-0.5 break-words">{client.email || '—'}</p>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Address</label>
-                      <p className="text-[14px] text-zinc-200 leading-tight mt-0.5">{client.address}</p>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Note</label>
-                      <p className="text-[14px] text-zinc-300 leading-snug mt-0.5 whitespace-pre-wrap">{client.notes || '—'}</p>
-                    </div>
+                    <p className="text-[16px] font-semibold leading-tight text-zinc-50">{client.name}</p>
+                    <dl className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-2 gap-y-1 text-[12px] leading-snug">
+                      <dt className="text-zinc-500">Contact</dt>
+                      <dd className="truncate text-zinc-200">{client.contactPerson || '—'}</dd>
+                      <dt className="text-zinc-500">Phone</dt>
+                      <dd className="truncate text-zinc-200">{client.contactNumber || '—'}</dd>
+                      <dt className="text-zinc-500">Email</dt>
+                      <dd className="break-words text-zinc-200">{client.email || '—'}</dd>
+                      <dt className="text-zinc-500">Address</dt>
+                      <dd className="text-zinc-200">{client.address}</dd>
+                      <dt className="text-zinc-500">Lead</dt>
+                      <dd className="text-zinc-200">{formatMilestoneDate(client.createdAt)}</dd>
+                    </dl>
+                    {client.notes && (
+                      <p className="whitespace-pre-wrap text-[12px] italic leading-snug text-zinc-400">{client.notes}</p>
+                    )}
 
                     {/* Card colour lives with the client, not on the board:
                         a picker on every kanban card was noisy and fought with
                         drag for the same pointer events. */}
-                    <div className="pt-2.5 border-t border-zinc-800">
+                    <div className="flex items-center justify-between gap-2 border-t border-zinc-800 pt-2">
                       <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
-                        Card Colour
+                        Card colour
                       </label>
-                      <div className="mt-1">
+                      <div>
                         <ClientAccentPicker
                           clientId={client.id}
                           clientName={client.name}
                           value={client.accentColor}
-                          onSaved={(accentColor) =>
-                            setClient((prev) => (prev ? { ...prev, accentColor } : prev))
-                          }
+                          onSaved={(accentColor) => {
+                            setClient((prev) => (prev ? { ...prev, accentColor } : prev));
+                            // The board renders from this cache first; patch it so
+                            // the new colour shows the moment you go back.
+                            const cached = queryCache.get<ClientSummary[]>(CACHE_KEYS.clients);
+                            if (cached) {
+                              queryCache.set(
+                                CACHE_KEYS.clients,
+                                cached.map((c) => (c.id === client.id ? { ...c, accentColor } : c))
+                              );
+                            }
+                          }}
                         />
                       </div>
                     </div>
 
-                    <div className="pt-2.5 border-t border-zinc-800">
-                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Total Sales</label>
-                      <p className="text-[17px] font-bold text-zinc-100 tabular-nums leading-tight mt-0.5">
+                    {/* Approved quotations only — a Sent quotation is not a sale. */}
+                    <div className="flex items-baseline justify-between gap-2 border-t border-zinc-800 pt-2" title="From approved quotations only">
+                      <label className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Total sales</label>
+                      <p className="text-[15px] font-bold text-zinc-100 tabular-nums">
                         {new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(client.totalSales)}
                       </p>
-                      {/* Approved quotations only — a Sent quotation is not a
-                          sale, so this can read ₱0.00 while quotations exist. */}
-                      <p className="text-[10px] text-zinc-500 leading-tight mt-0.5">From approved quotations only</p>
                     </div>
                   </div>
                 )}

@@ -69,6 +69,18 @@ namespace converge_server.Controllers
                 return BadRequest(new { error = "OrderedClientIds must not be empty." });
             }
 
+            if (dto.Milestone != null
+                && (dto.MilestoneClientId == null || !Services.Clients.ClientService.MilestoneLabels.ContainsKey(dto.Milestone)))
+            {
+                return BadRequest(new { error = $"Unknown milestone '{dto.Milestone}'." });
+            }
+
+            var unknownClear = dto.ClearMilestones?.FirstOrDefault(m => !Services.Clients.ClientService.MilestoneLabels.ContainsKey(m));
+            if (unknownClear != null || (dto.ClearMilestones is { Count: > 0 } && dto.MilestoneClientId == null))
+            {
+                return BadRequest(new { error = $"Unknown milestone '{unknownClear}'." });
+            }
+
             bool success;
             bool wonSheetSaved;
             string? decidedQuotationNumber;
@@ -98,6 +110,11 @@ namespace converge_server.Controllers
             // happened to it, so the board can say what was recorded rather than
             // leaving the user to wonder why the sales figure moved (or didn't).
             // A drag settles at most one quotation, so only one pair is ever set.
+            if (success && dto.MilestoneClientId != null && (dto.Milestone != null || dto.ClearMilestones is { Count: > 0 }))
+            {
+                await _clientService.ApplyMilestoneMoveAsync(dto.MilestoneClientId.Value, dto.Milestone, dto.ClearMilestones, User.Identity?.Name ?? "system");
+            }
+
             var won = parsedStage == ClientStage.Won;
             var lost = parsedStage == ClientStage.Lost;
             return success

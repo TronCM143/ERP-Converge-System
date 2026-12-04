@@ -21,8 +21,8 @@
 .activity-feed__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px 10px 16px;
+  gap: 8px;
+  padding: 8px 10px;
   border-bottom: 1px solid #ccd6e6;
   background: #e3ebf5;
   backdrop-filter: none;
@@ -41,15 +41,15 @@
 }
 
 .activity-feed__search {
+  flex: 1;
   position: relative;
   flex-shrink: 0;
-  padding: 4px 16px;
-  border-bottom: 1px solid #ccd6e6;
+  padding: 0;
 }
 
 .activity-feed__search-icon {
   position: absolute;
-  left: 26px;
+  left: 0;
   top: 50%;
   transform: translateY(-50%);
   color: #5b7196;
@@ -58,7 +58,7 @@
 
 .activity-feed__search-input {
   width: 100%;
-  padding: 4px 0 4px 28px;
+  padding: 4px 0 4px 22px;
   background: transparent;
   border: none;
   border-radius: 0;

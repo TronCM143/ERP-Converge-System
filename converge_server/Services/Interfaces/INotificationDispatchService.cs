@@ -20,5 +20,11 @@ namespace converge_server.Services.Interfaces
         /// role. An empty list sends nothing, which is a valid choice.
         /// </summary>
         Task DispatchToUsersAsync(NotificationType type, string subject, string body, List<int> userIds);
+
+        /// <summary>
+        /// Like DispatchToUsersAsync, but the channel is chosen per person: emails
+        /// go to emailUserIds, texts to smsUserIds. A user in neither gets nothing.
+        /// </summary>
+        Task DispatchToUsersByChannelAsync(NotificationType type, string subject, string body, List<int> emailUserIds, List<int> smsUserIds);
     }
 }

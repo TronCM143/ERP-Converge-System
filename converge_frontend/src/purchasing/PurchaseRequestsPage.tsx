@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, Search, Trash2,
 import { apiFetch } from '../shared/api';
 import { formatProductName } from '../shared/formatProductName';
 import {
+  CalendarOrder,
   ArrivalsCalendar,
   Product,
   PurchaseRequest,
@@ -16,6 +17,7 @@ import {
   peso
 } from './purchasingShared';
 import './PurchasingDashboard.css';
+import PurchasingNav from './purchase/PurchasingNav';
 
 /* The purchase-order list. This was previously a collapsible left panel beside a
    detail pane on the same screen; it is now the module's main page and a row
@@ -30,13 +32,30 @@ export default function PurchaseRequestsPage() {
   const [products, setProducts] = useState<Product[]>([]);
 
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  /* Purchase orders raised by hand (no request behind them) still arrive, so
+     the calendar shows their expected arrivals too. Request-based orders are
+     already there through their request lines. */
+  const [calendarOrders, setCalendarOrders] = useState<CalendarOrder[]>([]);
+  useEffect(() => {
+    if (!isCalendarOpen) return;
+    void (async () => {
+      try {
+        const res = await apiFetch('/api/purchase-orders?filter=purchase');
+        if (!res.ok) return;
+        const rows: (CalendarOrder & { sourceDocument: string | null })[] = await res.json();
+        setCalendarOrders(rows.filter((r) => !r.sourceDocument));
+      } catch {
+        /* the calendar still shows the requests */
+      }
+    })();
+  }, [isCalendarOpen]);
 
   // List: search, stage filter, date sort direction.
   const [listSearch, setListSearch] = useState('');
   // 'open' = still being worked (a Purchase Request), 'finalized' = submitted
   // (a Purchase Order). Named for the lifecycle rather than the labels so the
   // filter keeps reading correctly if the wording changes again.
-  const [listStageFilter, setListStageFilter] = useState<'all' | 'open' | 'finalized'>('all');
+  const [listStageFilter, setListStageFilter] = useState<'open' | 'finalized'>('open');
   const [listSortAsc, setListSortAsc] = useState(false);
 
   // UI
@@ -191,8 +210,8 @@ export default function PurchaseRequestsPage() {
     navigate(`/purchasing/purchase-requests/${pr.id}`);
   };
 
-  // Search by client/PR#, filter by stage (still a Product Request vs. already a
-  // Product Order), then sort by date. Unseen sales-originated requests always
+  // Search by client/PR#, filter by stage (Purchase Request or Purchase Order),
+  // then sort by date. Unseen sales-originated requests always
   // float to the top regardless of sort direction — that's a "needs attention"
   // flag, not a date ordering.
   const searchQuery = listSearch.trim().toLowerCase();
@@ -215,7 +234,7 @@ export default function PurchaseRequestsPage() {
     'sticky top-0 z-10 bg-zinc-900 px-3 py-2 border-b border-zinc-700 text-left text-[11px] text-zinc-300 uppercase tracking-wide';
 
   return (
-    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col">
+    <div className="h-[calc(100vh-36px)] overflow-hidden app-wallpaper flex flex-col pt-[2.5vh]">
       {/* Toasts */}
       <div className="toast-container" aria-live="polite" aria-atomic="true">
         {errorMessage && (
@@ -230,38 +249,17 @@ export default function PurchaseRequestsPage() {
         )}
       </div>
 
-      {/* Toolbar: title, then the things you look WITH — the search box and the
-          Purchase Request / Purchase Order filters — packed to the left, where
-          they are read first and sit directly above the columns they filter. The
-          title's `mr-auto` used to push all of them to the right edge; the
-          spacer is now after the filters, so only sort and New sit over there.
-          Fixed height — only the table below it scrolls. */}
+      {/* The purchasing sections (Requests · Purchase Orders · Vendor Bills ·
+          Vendors · Reporting · Sales Orders). Sales Orders used to be a button
+          in the toolbar below; it lives here now with the other sections. */}
+      <div className="shrink-0 px-4">
+        <PurchasingNav />
+      </div>
+
+      {/* Fixed height — only the table below it scrolls. */}
       <div className="shrink-0 px-4 py-3 border-b border-zinc-800 flex flex-wrap items-center gap-3">
-        <h1 className="text-[15px] font-bold text-zinc-200 uppercase tracking-wide translate-y-[10px]">Bill of Materials</h1>
-
-        {/* The supplier master sits beside the work that uses it, not in admin
-            settings: purchasing owns the list and edits it while sourcing. */}
-        <button
-          type="button"
-          onClick={() => navigate('/purchasing/suppliers')}
-          className="rounded px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-50"
-        >
-          Suppliers
-        </button>
-
-        <div className="relative">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
-          <input
-            type="text"
-            value={listSearch}
-            onChange={(e) => setListSearch(e.target.value)}
-            placeholder="Search company or PR#…"
-            className="w-64 pl-7 pr-2 py-1.5 bg-zinc-900/60 border border-zinc-700 rounded text-zinc-50 text-[13px] placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
-          />
-        </div>
-
         <div className="flex items-center gap-1">
-          {(['all', 'open', 'finalized'] as const).map((stage) => (
+          {(['open', 'finalized'] as const).map((stage) => (
             <button
               key={stage}
               type="button"
@@ -272,9 +270,20 @@ export default function PurchaseRequestsPage() {
               }`}
               onClick={() => setListStageFilter(stage)}
             >
-              {stage === 'all' ? 'All' : stage === 'open' ? 'Purchase Request' : 'Purchase Order'}
+              {stage === 'open' ? 'Open' : 'Ordered'}
             </button>
           ))}
+        </div>
+
+        <div className="relative">
+          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
+          <input
+            type="text"
+            value={listSearch}
+            onChange={(e) => setListSearch(e.target.value)}
+            placeholder="Search company or PR#…"
+            className="w-64 pl-7 pr-2 py-1.5 bg-zinc-900/60 border border-zinc-700 rounded text-zinc-50 text-[13px] placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
+          />
         </div>
 
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
@@ -344,7 +353,12 @@ export default function PurchaseRequestsPage() {
                 // Before a BOM exists the request's own lines are all there is
                 // to count, and there are no prices on them yet.
                 const itemCount = bom ? bom.items.length : pr.items.length;
-                const total = bom && bom.items.length > 0 ? bomTotals(bom.items).net : null;
+                // Before a BOM exists, a request sent from sales still carries
+                // the quoted prices.
+                const quotedTotal = pr.items.some((i) => i.unitPrice != null)
+                  ? pr.items.reduce((s, i) => s + i.quantity * (i.unitPrice ?? 0), 0)
+                  : null;
+                const total = bom && bom.items.length > 0 ? bomTotals(bom.items).net : quotedTotal;
                 return (
                   <tr
                     key={pr.id}
@@ -364,7 +378,12 @@ export default function PurchaseRequestsPage() {
                         <span className="font-semibold text-zinc-100">{pr.prNumber}</span>
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-zinc-200">{pr.clientName}</td>
+                    <td className="px-3 py-2.5 text-zinc-200">
+                      {pr.clientName}
+                      {pr.projectName && (
+                        <span className="block truncate text-[11px] text-zinc-500">{pr.projectName}</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 text-zinc-400 whitespace-nowrap">{dateFmt(pr.requestDate)}</td>
                     {/* Never touched since it was raised, so there is no edit to
                         report — an em dash rather than echoing the request date. */}
@@ -380,11 +399,25 @@ export default function PurchaseRequestsPage() {
                         className={
                           pr.status === 'Ordered'
                             ? 'text-[12px] font-semibold text-emerald-600'
-                            : 'text-[12px] text-zinc-400'
+                            : pr.approvalState === 'Pending'
+                              ? 'text-[12px] font-semibold text-amber-700'
+                              : pr.approvalState === 'Rejected'
+                                ? 'text-[12px] font-semibold text-rose-600'
+                                : 'text-[12px] text-zinc-400'
                         }
                       >
                         {documentTypeShort(pr)}
                       </span>
+                      {/* Ordered requests: how much has arrived on their purchase orders. */}
+                      {pr.status === 'Ordered' && bom && (() => {
+                        const live = bom.items.filter((i) => i.status !== 'Cancelled');
+                        const received = live.filter((i) => i.status === 'Received').length;
+                        return live.length > 0 ? (
+                          <span className={`ml-1.5 text-[11px] ${received === live.length ? 'text-emerald-600' : 'text-zinc-500'}`}>
+                            {received === live.length ? '· all received' : `· ${received}/${live.length} received`}
+                          </span>
+                        ) : null;
+                      })()}
                     </td>
                   </tr>
                 );
@@ -413,7 +446,7 @@ export default function PurchaseRequestsPage() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex-1 overflow-y-auto p-4">
-                <ArrivalsCalendar prs={purchaseRequests} />
+                <ArrivalsCalendar prs={purchaseRequests} orders={calendarOrders} />
               </div>
             </motion.div>
           </motion.div>

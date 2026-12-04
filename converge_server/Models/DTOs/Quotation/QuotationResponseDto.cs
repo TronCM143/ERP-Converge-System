@@ -31,8 +31,20 @@
         public decimal LineTotal { get; set; }
     }
 
-    public class QuotationResponseDto
+    public class QuotationResponseDto : converge_server.Models.Entities.IPipelineMilestones
     {
+        // This project's pipeline milestones (per quotation).
+        public DateTime? SiteSurveyEndorsedAt { get; set; }
+        public DateTime? SiteSurveyCompletedAt { get; set; }
+        public DateTime? EngineeringDesignEndorsedAt { get; set; }
+        public DateTime? EngineeringDesignCompletedAt { get; set; }
+        public DateTime? RfqBomEndorsedAt { get; set; }
+        public DateTime? RfqBomCompletedAt { get; set; }
+        public DateTime? QuoteEndorsedAt { get; set; }
+        public DateTime? QuoteSubmittedAt { get; set; }
+        public DateTime? NegoReviewStartedAt { get; set; }
+        public DateTime? NegoReviewCompletedAt { get; set; }
+
         public int Id { get; set; }
         public string QuotationNumber { get; set; } = string.Empty;
         public string ServiceRequestNumber { get; set; } = string.Empty;
@@ -59,6 +71,13 @@
         public decimal LaborTotal { get; set; }
         public decimal GrandTotal { get; set; }
         public Guid? PurchaseRequestId { get; set; }
+
+        /// <summary>Last day the offer stands. Null on quotations from before validity existed.</summary>
+        public DateTime? ValidUntil { get; set; }
+
+        /// <summary>The order this quotation became once won, if any.</summary>
+        public int? SalesOrderId { get; set; }
+        public string? SalesOrderNumber { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
         public List<QuotationMaterialItemResponseDto> MaterialItems { get; set; } = new List<QuotationMaterialItemResponseDto>();

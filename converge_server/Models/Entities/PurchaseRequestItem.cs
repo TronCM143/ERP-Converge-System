@@ -34,6 +34,11 @@ namespace converge_server.Models.Entities
         [MaxLength(20)]
         public string Unit { get; set; } = "pcs";
 
+        // Price per unit as quoted to the client, when the request came from a
+        // quotation. Null for manual requests (the BOM prices those later).
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal? UnitPrice { get; set; }
+
         [Required]
         [MaxLength(30)]
         public string Status { get; set; } = "Pending";

@@ -22,10 +22,21 @@ namespace converge_server.Models.Entities
         // card snapped back — nothing was ever persisted and no quotation was
         // ever rejected, which is why the won/lost chart could not move.
         // Appended (5) for the same reason as Pending: the value is stored.
-        Lost = 5
+        Lost = 5,
+        Cancelled = 6,
+        Endorsed = 7,
+        Started = 8,
+        Completed = 9,
+        NegoReview = 10,
+        Followup = 11,
+        // Pipeline columns added 2026-10-15 (Site Survey, Eng'g Design). Their
+        // sub-steps are NOT stages — they are the milestone dates below
+        // (SiteSurveyCompletedAt, EngineeringDesignEndorsedAt, …).
+        SiteSurvey = 12,
+        EngineeringDesign = 13
     }
 
-    public class Client
+    public class Client : IPipelineMilestones
     {
         [Key]
         public int Id { get; set; }
@@ -50,6 +61,22 @@ namespace converge_server.Models.Entities
         [MaxLength(2000)]
         public string? Notes { get; set; }
 
+        public DateTime? SiteSurveyEndorsedAt { get; set; }
+        public DateTime? SiteSurveyCompletedAt { get; set; }
+        public DateTime? EngineeringDesignEndorsedAt { get; set; }
+        public DateTime? EngineeringDesignCompletedAt { get; set; }
+        public DateTime? RfqBomEndorsedAt { get; set; }
+        public DateTime? RfqBomCompletedAt { get; set; }
+        public DateTime? QuoteEndorsedAt { get; set; }
+        public DateTime? QuoteSubmittedAt { get; set; }
+        public DateTime? NegoReviewStartedAt { get; set; }
+        public DateTime? NegoReviewCompletedAt { get; set; }
+        public DateTime? FirstFollowUpAt { get; set; }
+        public DateTime? LastFollowUpAt { get; set; }
+        public DateTime? WonAt { get; set; }
+        public DateTime? LostAt { get; set; }
+        public DateTime? StageEnteredAt { get; set; }
+
         [Required]
         public ClientStage Stage { get; set; } = ClientStage.Leads;
 
@@ -67,5 +94,7 @@ namespace converge_server.Models.Entities
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public ICollection<Quotation> Quotations { get; set; } = new List<Quotation>();
+
+        public ICollection<FollowUpTask> FollowUpTasks { get; set; } = new List<FollowUpTask>();
     }
 }

@@ -172,6 +172,57 @@ namespace converge_server.Services.Notifications
                 null, null, $"Dispatched {type} to {emails} email(s) and {texts} SMS(s) — chosen recipients");
         }
 
+        public async Task DispatchToUsersByChannelAsync(NotificationType type, string subject, string body, List<int> emailUserIds, List<int> smsUserIds)
+        {
+            var ids = emailUserIds.Concat(smsUserIds).Distinct().ToList();
+            if (ids.Count == 0)
+            {
+                _logger.LogInformation("No channels selected for {Type}; nothing sent.", type);
+                return;
+            }
+
+            var recipients = await _context.Users
+                .AsNoTracking()
+                .Where(u => ids.Contains(u.Id))
+                .Select(u => new { u.Id, u.Username, u.Email, u.Phone })
+                .ToListAsync();
+
+            var emails = 0;
+            var texts = 0;
+            foreach (var r in recipients)
+            {
+                if (emailUserIds.Contains(r.Id) && !string.IsNullOrWhiteSpace(r.Email))
+                {
+                    try
+                    {
+                        await _emailSender.SendAsync(r.Email, subject, body);
+                        emails++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to email {User}", r.Username);
+                    }
+                }
+
+                if (smsUserIds.Contains(r.Id) && !string.IsNullOrWhiteSpace(r.Phone))
+                {
+                    try
+                    {
+                        // Subject, not body: an SMS cannot render the HTML body.
+                        await _smsSender.SendAsync(r.Phone, subject);
+                        texts++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to text {User}", r.Username);
+                    }
+                }
+            }
+
+            await _auditService.LogAsync("Notification", type.ToString(), "NotificationSent", "system",
+                null, null, $"Dispatched {type} to {emails} email(s) and {texts} SMS(s) — channels chosen per person");
+        }
+
         public async Task DispatchToExplicitRecipientsAsync(NotificationType type, string subject, string body, List<string> emails, EmailAttachment? attachment = null)
         {
             try

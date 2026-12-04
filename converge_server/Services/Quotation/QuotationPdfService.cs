@@ -125,6 +125,22 @@ namespace converge_server.Services.Quotations
             }
         }
 
+        public string LogoDataUri => GetLogoDataUri();
+
+        public async Task<byte[]> RenderHtmlAsync(string html, string width, string height)
+        {
+            var browser = await GetBrowserAsync();
+            await using var page = await browser.NewPageAsync();
+            await page.SetContentAsync(html);
+            return await page.PdfDataAsync(new PdfOptions
+            {
+                Width = width,
+                Height = height,
+                PrintBackground = true,
+                MarginOptions = new PuppeteerSharp.Media.MarginOptions { Top = "0", Bottom = "0", Left = "0", Right = "0" }
+            });
+        }
+
         public async Task<byte[]> GeneratePdfAsync(Models.Entities.Quotation quotation)
         {
             // Company details come from settings; a failure to read them must not

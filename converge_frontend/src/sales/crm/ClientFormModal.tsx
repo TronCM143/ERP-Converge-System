@@ -23,6 +23,20 @@ export interface ClientSummary {
   email?: string;
   notes?: string;
   stage: string;
+  siteSurveyEndorsedAt?: string | null;
+  siteSurveyCompletedAt?: string | null;
+  engineeringDesignEndorsedAt?: string | null;
+  engineeringDesignCompletedAt?: string | null;
+  rfqBomEndorsedAt?: string | null;
+  rfqBomCompletedAt?: string | null;
+  quoteEndorsedAt?: string | null;
+  quoteSubmittedAt?: string | null;
+  negoReviewStartedAt?: string | null;
+  negoReviewCompletedAt?: string | null;
+  firstFollowUpAt?: string | null;
+  lastFollowUpAt?: string | null;
+  wonAt?: string | null;
+  lostAt?: string | null;
   lossReason?: string | null;
   // Chosen kanban card colour as a CSS hex string, set on the client profile.
   // Null/undefined means the board falls back to a colour derived from the
@@ -39,8 +53,20 @@ export interface ClientSummary {
   /* Sign-off state of the newest quotation: NotRequired / Pending / Approved /
      Rejected. Drives the badge on the kanban card. */
   approvalState?: string | null;
-  followUpDate?: string | null;
+  /** Due date of the soonest open follow-up task (UTC-midnight calendar date). */
+  nextFollowUpAt?: string | null;
+  stageEnteredAt?: string | null;
   lastUpdated: string;
+  /** Newest audit entry for the client or its quotations (server-computed). */
+  lastActivityAt?: string;
+  /** Current project (newest open quotation) — the milestone dates above are its own. */
+  currentProjectId?: number | null;
+  currentProjectNumber?: string | null;
+  /** Newest quotation's service-request number and quotation number. */
+  srNo?: string | null;
+  currentQuotationNumber?: string | null;
+  /** Who created the client's first quotation (audit log). */
+  salesOwner?: string | null;
   createdAt: string;
 }
 
@@ -74,9 +100,7 @@ export default function ClientFormModal({
           contactPerson: values.contactPerson.trim() || null,
           contactNumber: values.contactNumber.trim() || null,
           email: values.email.trim() || null,
-          notes: values.notes.trim() || null,
-          // Empty date box means "nothing scheduled", which the API stores as null.
-          followUpDate: values.followUpDate ? new Date(values.followUpDate).toISOString() : null
+          notes: values.notes.trim() || null
         })
       });
       if (!res.ok) {
@@ -117,9 +141,9 @@ export default function ClientFormModal({
         </div>
 
         <form onSubmit={handleSubmit}>
-          {/* No follow-up on creation — it is set later from the client's
-              profile, once there is something to follow up on. */}
-          <ClientFormFields values={values} onChange={setValues} showFollowUp={false} />
+          {/* Follow-ups are scheduled from the client's profile once the client
+              exists — they are tasks with their own list, not a form field. */}
+          <ClientFormFields values={values} onChange={setValues} />
 
           {errorMessage && (
             <div className="toast toast--error" style={{ position: 'static', marginBottom: '12px' }}>

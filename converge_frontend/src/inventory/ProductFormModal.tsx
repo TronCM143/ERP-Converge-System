@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Plus, Trash2, X } from 'lucide-react';
-import { apiFetch } from '../shared/api';
+import { apiErrorMessage, apiFetch } from '../shared/api';
+import { PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, shortenProductName } from './productNameLimit';
 import { Product } from './ProductsPage';
 /* Same reason as ClientFormModal: this file's chrome (modal-backdrop,
    panel-header, btn, action-bar) lives in shared.css, and the lazy-loaded
@@ -64,15 +65,20 @@ function serializeSpecs(rows: SpecRow[]): string {
 
 export default function ProductFormModal({ onClose, onSaved, product, initialProductName }: Props) {
   const isEditing = !!product;
+  /* Text handed in from a quotation row can be much longer than a product name
+     may be. Shorten the name and keep the whole original in Description, so
+     nothing typed is lost and the save can't fail on length. */
+  const prefill = (initialProductName ?? '').trim();
+  const prefillTooLong = !product && prefill.length > PRODUCT_NAME_MAX;
   const [values, setValues] = useState<FormValues>({
     category: product?.category ?? '',
     subcategory: product?.subcategory ?? '',
     brand: product?.brand ?? '',
     model: product?.model ?? '',
-    productName: product?.productName ?? initialProductName ?? '',
+    productName: product?.productName ?? (prefillTooLong ? shortenProductName(prefill) : prefill),
     price: product?.price.toString() ?? '',
     cost: product?.cost != null ? String(product.cost) : '',
-    description: product?.description ?? '',
+    description: product?.description ?? (prefillTooLong ? prefill.slice(0, PRODUCT_DESCRIPTION_MAX) : ''),
     manufacturer: product?.manufacturer ?? '',
     datasheetUrl: product?.datasheetUrl ?? '',
     productUrl: product?.productUrl ?? ''
@@ -130,8 +136,9 @@ export default function ProductFormModal({ onClose, onSaved, product, initialPro
       });
 
       if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: isEditing ? 'Failed to update product.' : 'Failed to create product.' }));
-        throw new Error(err.error || (isEditing ? 'Failed to update product.' : 'Failed to create product.'));
+        const fallback = isEditing ? 'Failed to update product.' : 'Failed to create product.';
+        const body = await res.json().catch(() => null);
+        throw new Error(apiErrorMessage(body, fallback));
       }
 
       const result: Product = await res.json();
@@ -191,16 +198,23 @@ export default function ProductFormModal({ onClose, onSaved, product, initialPro
                   name="productName"
                   value={values.productName}
                   onChange={handleChange}
+                  maxLength={PRODUCT_NAME_MAX}
                   required
                 />
+                {prefillTooLong && (
+                  <small className="mt-1 block text-[11px] text-zinc-500">
+                    The text was too long for a product name ({PRODUCT_NAME_MAX} max), so it was shortened — the full
+                    text is kept in Description.
+                  </small>
+                )}
               </div>
               <div className="form-group">
                 <label>Brand *</label>
-                <input type="text" className="form-control" name="brand" value={values.brand} onChange={handleChange} required />
+                <input type="text" className="form-control" name="brand" value={values.brand} onChange={handleChange} maxLength={150} required />
               </div>
               <div className="form-group">
                 <label>Model</label>
-                <input type="text" className="form-control" name="model" value={values.model} onChange={handleChange} />
+                <input type="text" className="form-control" name="model" value={values.model} onChange={handleChange} maxLength={150} />
               </div>
 
               <div className="form-group">
@@ -209,6 +223,7 @@ export default function ProductFormModal({ onClose, onSaved, product, initialPro
                   type="text"
                   className="form-control"
                   name="category"
+                  maxLength={100}
                   value={values.category}
                   onChange={handleChange}
                   required
@@ -216,7 +231,7 @@ export default function ProductFormModal({ onClose, onSaved, product, initialPro
               </div>
               <div className="form-group">
                 <label>Subcategory</label>
-                <input type="text" className="form-control" name="subcategory" value={values.subcategory} onChange={handleChange} />
+                <input type="text" className="form-control" name="subcategory" value={values.subcategory} onChange={handleChange} maxLength={100} />
               </div>
               {/* Price is what we charge, cost is what we pay. Cost is optional
                   and stays blank rather than defaulting to 0 — the approval
